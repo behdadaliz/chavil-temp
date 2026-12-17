@@ -1,0 +1,50 @@
+{
+  "name": "chavill-shop",
+  "version": "1.0.0",
+  "description": "فروشگاه آنلاین فارسی و RTL چویل با Node.js، Express و MongoDB",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node scripts/dev.js",
+    "seed": "node scripts/seed.js",
+    "admin:reset": "node scripts/reset-admin.js",
+    "admin:secondary:provision": "node scripts/provision-secondary-admin.js",
+    "test": "node --test --test-isolation=none",
+    "precheck": "node --check src/services/productDescription.js",
+    "check": "node --check server.js && node --check src/routes/api.js && node --check src/models/index.js && node --check src/services/categoryTree.js && node --check src/config/database.js && node --check src/config/productionReadiness.js && node --check src/security/policy.js && node --check src/security/csrf.js && node --check src/security/mfa.js && node --check src/security/rateLimitStore.js && node --check src/middlewares/auth.js && node --check src/middlewares/upload.js && node --check src/services/zarinpal.js && node --check src/services/assetPipeline.js && node --check src/services/emailTemplate.js && node --check src/services/customerUsername.js && node --check src/services/realtime.js && node --check src/services/ticketSocket.js && node --check src/services/smsProvider.js && node --check src/services/broadcast.js && node --check src/services/searchIntelligence.js && node --check src/services/perfumeRecommender.js && node --check src/services/cartRecovery.js && node --check src/services/orderRisk.js && node --check src/services/seo.js && node --check src/services/growthDashboard.js && node --check src/services/csvExport.js && node --check src/services/spreadsheetExport.js && node --check src/services/pageShell.js && node --check src/services/orderQr.js && node --check src/services/orderDocuments.js && node --check src/services/databaseBackup.js && node --check src/services/databaseWipe.js && node --check src/services/contactVerification.js && node --check src/services/frontendRenderer.js && node --check scripts/visual-audit-preview.js && node --check public/js/app.js && node --check src/client/ad1368115c7c3ae4.js && node --check src/client/680f87f2ec7473c2.js && node --check src/client/93a41de00e82f453.js && node --check src/client/262df0ac2310163c.js && node --check src/client/aefbe585773be8e3.js",
+    "browsers:install": "playwright install chromium",
+    "screenshot": "node scripts/screenshot.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "compression": "^1.8.1",
+    "connect-mongo": "^5.1.0",
+    "cookie-parser": "^1.4.6",
+    "cors": "^2.8.5",
+    "csrf-sync": "^4.2.1",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "express-mongo-sanitize": "^2.2.0",
+    "express-rate-limit": "^8.5.2",
+    "express-session": "^1.18.0",
+    "express-validator": "^7.0.1",
+    "helmet": "^7.1.0",
+    "mongoose": "^8.3.2",
+    "multer": "^2.2.0",
+    "nodemailer": "^9.0.3",
+    "otplib": "^13.4.1",
+    "qrcode": "^1.5.4",
+    "rate-limit-redis": "^5.0.0",
+    "redis": "^6.1.0",
+    "slugify": "^1.6.6",
+    "socket.io": "^4.8.3",
+    "web-push": "^3.6.7",
+    "xss": "^1.0.15"
+  },
+  "devDependencies": {
+    "playwright": "^1.61.1"
+  }
+}

@@ -1,0 +1,23 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '03:30'
+      timezone: Asia/Tehran
+    target-branch: voice-chat
+    open-pull-requests-limit: 5
+    groups:
+      production-security:
+        dependency-type: production
+        update-types: [patch, minor]
+      development-tools:
+        dependency-type: development
+        update-types: [patch, minor]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    target-branch: voice-chat

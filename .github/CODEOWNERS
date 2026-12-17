@@ -1,0 +1,9 @@
+# Security-sensitive application and delivery surfaces require explicit review.
+/src/security/ @amirhosseintiz177-crypto
+/src/middlewares/auth.js @amirhosseintiz177-crypto
+/src/middlewares/upload.js @amirhosseintiz177-crypto
+/src/routes/api.js @amirhosseintiz177-crypto
+/src/services/zarinpal.js @amirhosseintiz177-crypto
+/.github/ @amirhosseintiz177-crypto
+/package.json @amirhosseintiz177-crypto
+/package-lock.json @amirhosseintiz177-crypto
