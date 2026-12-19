@@ -13,11 +13,14 @@ async function connectDatabase() {
 
   let topology = 'unknown';
   try {
-    const hello = await mongoose.connection.db.admin().command({ hello: 1 });
-    topology = hello.msg === 'isdbgrid' ? 'sharded' : (hello.setName ? 'replica-set' : 'standalone');
-    if (env.mongoTransactionsEnabled && topology === 'standalone') {
-      env.mongoTransactionsEnabled = false;
-      logger.warn('MongoDB transactions disabled because the deployment is standalone');
+    const db = mongoose.connection.db;
+    if (db) {
+      const hello = await db.admin().command({ hello: 1 });
+      topology = hello.msg === 'isdbgrid' ? 'sharded' : (hello.setName ? 'replica-set' : 'standalone');
+      if (env.mongoTransactionsEnabled && topology === 'standalone') {
+        env.mongoTransactionsEnabled = false;
+        logger.warn('MongoDB transactions disabled because the deployment is standalone');
+      }
     }
   } catch (error) {
     logger.warn('MongoDB topology detection failed', { error: error.message });
@@ -33,6 +36,11 @@ async function connectDatabase() {
     topology,
     transactionsEnabled: env.mongoTransactionsEnabled
   });
+  return mongoose.connection.getClient();
+}
+
+function getMongoClient() {
+  return mongoose.connection.readyState === 1 ? mongoose.connection.getClient() : null;
 }
 
 function databaseStatus() {
@@ -44,4 +52,4 @@ async function disconnectDatabase() {
   if (mongoose.connection.readyState !== 0) await mongoose.disconnect();
 }
 
-module.exports = { connectDatabase, disconnectDatabase, databaseStatus };
+module.exports = { connectDatabase, disconnectDatabase, databaseStatus, getMongoClient };

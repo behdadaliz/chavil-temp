@@ -161,7 +161,7 @@ function offlinePage() {
     padding: calc(24px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom));
     background: linear-gradient(180deg, #fdfefe, #f8fcfa);
     color: #1d3129;
-    font-family: Vazirmatn, 'IRANSans', Tahoma, system-ui, sans-serif;
+    font-family: Vazirmatn, Tahoma, sans-serif;
   }
   .box { width: min(420px, 100%); text-align: center; }
   .mark { width: 74px; height: 74px; margin: 0 auto 18px; display: block; }

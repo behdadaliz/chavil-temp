@@ -19,6 +19,8 @@ const cssChunks = [
 ];
 
 const jsChunks = [
+  'securityGuard.js',
+  'iranLocations.js',
   'ad1368115c7c3ae4.js',
   '680f87f2ec7473c2.js',
   '93a41de00e82f453.js',
@@ -97,7 +99,7 @@ function criticalCssStyle() {
   // family is declared in the first bytes of the document. Declaring it in a
   // chunk meant the first paint used a fallback until that chunk arrived.
   return `<style data-critical-css>${fontFaceCss()}</style>`
-    + '<style data-critical-css>body{margin:0;background:#f8fcfa;color:#1d3129;font-family:Vazirmatn,Tahoma,sans-serif}.shell-loader{position:fixed;inset:0;display:grid;place-content:center;background:#f8fcfa;z-index:9999}.shell-loader span{width:.7rem;height:.7rem;margin:.2rem;border-radius:999px;background:#0a8062;display:inline-block;animation:chavill-pulse 1s infinite alternate}.shell-loader span:nth-child(2){animation-delay:.15s}.shell-loader span:nth-child(3){animation-delay:.3s}@keyframes chavill-pulse{to{opacity:.35;transform:translateY(-.35rem)}}body.is-ready .shell-loader{display:none}#newsletter[hidden]{display:none!important}</style>';
+    + '<style data-critical-css>body{margin:0;background:#f8f9fa;color:#111827;font-family:Vazirmatn,Tahoma,sans-serif}.shell-loader{position:fixed;inset:0;display:grid;place-content:center;background:#f8f9fa;z-index:9999}.shell-loader span{width:.7rem;height:.7rem;margin:.2rem;border-radius:999px;background:#047857;display:inline-block;animation:chavill-pulse 1s infinite alternate}.shell-loader span:nth-child(2){animation-delay:.15s}.shell-loader span:nth-child(3){animation-delay:.3s}@keyframes chavill-pulse{to{opacity:.35;transform:translateY(-.35rem)}}body.is-ready .shell-loader{display:none}#newsletter[hidden]{display:none!important}</style>';
 }
 
 function assetManifest(version = 'local') {

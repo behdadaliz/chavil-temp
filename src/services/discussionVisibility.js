@@ -24,7 +24,8 @@ function serializeDiscussions(rows = [], context = {}) {
     actorId = '',
     actorIsAdmin = false,
     displayName = () => 'کاربر چویل',
-    isBuyer = () => false
+    isBuyer = () => false,
+    ratingByUser = () => null
   } = context;
   const viewer = String(actorId || '');
 
@@ -59,16 +60,21 @@ function serializeDiscussions(rows = [], context = {}) {
     const deleted = Boolean(row.deletedAt);
     const removedByAdmin = deleted && Boolean(row.removedByAdmin);
     const isOwnEntry = viewer !== '' && viewer === userId;
+    const authorIsBuyer = Boolean(isBuyer(userId));
+    const parentId = visibleParentOf(id);
+    const rawRating = Number(row.rating || (!parentId ? ratingByUser(userId) : 0) || 0);
+    const rating = !deleted && authorIsBuyer && rawRating >= 1 && rawRating <= 5 ? rawRating : null;
     return {
       _id: id,
-      parentId: visibleParentOf(id),
+      parentId,
       rootId: row.root ? idOf(row.root) : null,
       message: deleted ? '' : String(row.question || ''),
       isQuestion: Boolean(row.isQuestion || row.answer || ['pending', 'answered'].includes(row.status)),
+      rating,
       author: {
         displayName: displayName(row.user),
         isAdmin: row.user?.role === 'admin',
-        isBuyer: Boolean(isBuyer(userId))
+        isBuyer: authorIsBuyer
       },
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,

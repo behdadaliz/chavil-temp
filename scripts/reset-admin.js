@@ -46,7 +46,7 @@ async function resetAdmin() {
     },
     {
       upsert: true,
-      new: true,
+      returnDocument: 'after',
       runValidators: true
     }
   );

@@ -5,7 +5,7 @@ async function generateOrderNumber(session) {
   const counter = await Counter.findOneAndUpdate(
     { key: `order-${year}` },
     { $inc: { sequence: 1 } },
-    { new: true, upsert: true, session }
+    { returnDocument: 'after', upsert: true, session }
   );
   return `CHV-${year}-${String(counter.sequence).padStart(6, '0')}`;
 }

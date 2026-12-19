@@ -6,7 +6,7 @@ const path = require('path');
 const mongoose = require('mongoose');
 const slugify = require('slugify');
 const { body, query, validationResult } = require('express-validator');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const xss = require('xss');
 const QRCode = require('qrcode');
 
@@ -15,7 +15,7 @@ const AppError = require('../utils/AppError');
 const asyncHandler = require('../utils/asyncHandler');
 const audit = require('../middlewares/audit');
 const { attachmentUpload, imageUpload, validateUploadedFiles, privateUploadRoot } = require('../middlewares/upload');
-const { requireAuth, requireRole } = require('../middlewares/auth');
+const { requireAuth, requireRole, clearAuthCookies } = require('../middlewares/auth');
 const {
   canManageResource,
   rateLimitKey,
@@ -25,6 +25,30 @@ const {
   validIdempotencyKey,
   passwordPolicyError
 } = require('../security/policy');
+const {
+  ensureDeviceKey,
+  computeDeviceHash,
+  issueAdminToken,
+  issueCsrfCookie,
+  sanitizeStrictEmail
+} = require('../security/deviceBinding');
+const {
+  recordFailedLogin,
+  recordRateLimitHit,
+  listActiveBans,
+  clearBan,
+  findActiveBan,
+  adminHardwareBanUser,
+  adminHardwareUnbanUser,
+  resetUserDeviceBans,
+  resolveBanSummaryForUsers,
+  resolveBanStatusForTickets,
+  getDeviceBanByKey,
+  unbanDeviceByKey,
+  checkBannedSupportQuota,
+  recordBannedSupportTicketCreated,
+  formatBanReasonFa
+} = require('../security/deviceBanService');
 const { rateLimitStore } = require('../security/rateLimitStore');
 const { createEnrollment, verifyTotp, hashRecoveryCode } = require('../security/mfa');
 const { calculateCart, effectivePrice, liveSpecialDiscountQuery, anyLiveDiscountQuery } = require('../utils/price');
@@ -39,15 +63,17 @@ const {
 const { invoiceBodyHtml, invoiceDocument, packingSlipDocument } = require('../services/orderDocuments');
 const frontendRenderer = require('../services/frontendRenderer');
 const { serializeDiscussions } = require('../services/discussionVisibility');
+const { filterVisibleUserOrders } = require('../services/orderArchive');
 const { analyticsSummary, recordClick, recordExperimentExposure } = require('../services/analytics');
 const { assessOrderRisk } = require('../services/orderRisk');
+const iranLocations = require('../client/iranLocations');
 const {
   User, Product, Category, Cart, Order, Payment, Wallet, WalletTransaction,
   Address, Review, DiscountCode, AdminLog, SupportTicket, Brand, ProductQuestion,
   ShippingMethod, ReturnRequest, Notification, StoreSetting, HomepageBanner, LoginFailureLog, PaymentLog,
   PriceChangeLog, StockNotification, ContactMessage, SearchTerm, NewsletterSubscriber,
   ContentPage, AnalyticsEvent, Campaign, AnnouncementDispatch, BroadcastSuppression, StoredAsset, JobLock,
-  PanelSectionView, PushSubscription, Counter
+  PanelSectionView, PushSubscription, Counter, SecurityBan
 } = require('../models');
 const { sendSmsBroadcast, sendEmailBroadcast } = require('../services/broadcast');
 const { createDatabaseBackup } = require('../services/databaseBackup');
@@ -135,7 +161,7 @@ async function runMongoUnit(work) {
     await session.withTransaction(async () => { result = await work(session); });
     return result;
   } finally {
-    session.endSession();
+    await session.endSession().catch(() => {});
   }
 }
 
@@ -177,7 +203,11 @@ function limiter({ name, windowMs, limit, message, skipSuccessfulRequests = fals
     skipSuccessfulRequests,
     keyGenerator: rateLimitKey,
     store: rateLimitStore(name),
-    message: { message }
+    message: { message },
+    handler: (req, res, _next, options) => {
+      recordRateLimitHit(req, name).catch(() => {});
+      res.status(options.statusCode || 429).json(options.message || { message });
+    }
   });
 }
 const authLimiter = limiter({ name: 'auth', windowMs: 15 * 60 * 1000, limit: 35, skipSuccessfulRequests: true, message: 'تعداد تلاش‌های ورود/احراز هویت زیاد است؛ کمی بعد دوباره تلاش کنید' });
@@ -421,15 +451,42 @@ function setSessionPersistence(req, rememberMe) {
   req.session.cookie.maxAge = rememberMe ? REMEMBER_ME_DURATION_MS : null;
 }
 
-async function establishSession(req, user, { rememberMe = false } = {}) {
+async function establishSession(req, res, user, { rememberMe = false } = {}) {
+  const deviceKey = ensureDeviceKey(req, res);
+  const deviceHash = computeDeviceHash(req, deviceKey);
+  const accountAgeDays = user.createdAt ? (Date.now() - new Date(user.createdAt).getTime()) / 86400000 : 0;
+  const verified = Boolean(user.mobileVerifiedAt || user.emailVerifiedAt);
+  let successfulOrders = 0;
+  if (accountAgeDays < 30 && mongoose.connection.readyState === 1) {
+    const hasCompletedOrder = Boolean(await Order.exists({ user: user._id, paymentStatus: 'success', status: { $nin: ['canceled', 'refunded'] } }).catch(() => null));
+    if (hasCompletedOrder) successfulOrders = 1;
+  }
+  const cleanHistory = Number(user.banCount || 0) === 0 && !user.hardwareBanActive;
+  const isTrusted = user.status === 'active'
+    && cleanHistory
+    && (
+      ['admin', 'product_manager'].includes(user.role)
+      || accountAgeDays >= 30
+      || (verified && (accountAgeDays >= 14 || successfulOrders >= 1))
+    );
+
   await regenerateSession(req);
   setSessionPersistence(req, rememberMe);
+  req.session.deviceHash = deviceHash;
   req.session.user = {
     id: String(user._id),
     role: user.role,
     fullName: user.fullName,
+    username: user.username,
     mobile: user.mobile,
     email: user.email,
+    createdAt: user.createdAt ? new Date(user.createdAt).toISOString() : null,
+    accountAgeDays: Math.floor(accountAgeDays),
+    verified,
+    successfulOrders,
+    trusted: isTrusted,
+    banCount: Number(user.banCount || 0),
+    hardwareBanActive: false,
     mfaEnabled: Boolean(['admin', 'product_manager'].includes(user.role) && !user.twoFactor?.exempt && user.twoFactor?.enabled && user.twoFactor.method === 'totp'),
     mfaExempt: Boolean(user.twoFactor?.exempt),
     appearanceTheme: user.preferences?.appearanceTheme || 'forest',
@@ -437,11 +494,21 @@ async function establishSession(req, user, { rememberMe = false } = {}) {
     newsletterEnabled: user.preferences?.newsletter?.enabled !== false
   };
   if (req.session.user.mfaEnabled) req.session.mfaVerifiedAt = new Date().toISOString();
+  const knownDevices = [...new Set([...(user.lastKnownDeviceHashes || []), deviceHash])].slice(-5);
   await User.updateOne(
     { _id: user._id },
-    { $push: { activeSessions: { $each: [{ sessionId: req.sessionID, ip: req.ip, userAgent: req.get('user-agent'), lastSeenAt: new Date() }], $slice: -10 } } }
+    {
+      $push: { activeSessions: { $each: [{ sessionId: req.sessionID, deviceHash, ip: req.ip, userAgent: req.get('user-agent'), lastSeenAt: new Date() }], $slice: -10 } },
+      $set: { lastKnownDeviceHashes: knownDevices }
+    }
   );
   await saveSession(req);
+  if (['admin', 'product_manager'].includes(user.role)) {
+    issueAdminToken(res, { sessionId: req.sessionID, userId: String(user._id), deviceHash });
+  }
+  if (typeof req.csrfToken === 'function') {
+    issueCsrfCookie(res, req.csrfToken());
+  }
   return req.session.user;
 }
 
@@ -675,9 +742,64 @@ async function prepareProductPayload(payload, existingProduct) {
       return entry;
     });
   }
+  if (payload.boxes !== undefined) {
+    const rawBoxes = Array.isArray(payload.boxes) ? payload.boxes : [];
+    if (rawBoxes.length > 12) throw new AppError('حداکثر ۱۲ باکس برای هر محصول قابل ثبت است', 422, { field: 'boxes' });
+    const normalizedBoxes = rawBoxes.map((raw, index) => {
+      const box = sanitizeObject(raw || {});
+      const imageUrl = String(box.imageUrl || '').trim();
+      if (!imageUrl || !safeHttpUrl(imageUrl)) {
+        throw new AppError(`تصویر باکس شماره ${(index + 1).toLocaleString('fa-IR')} الزامی است`, 422, { field: 'boxes', errorCode: 'MISSING_REQUIRED_FIELDS' });
+      }
+      const priceNum = Number(box.price ?? 0);
+      if (!Number.isFinite(priceNum) || priceNum < 0 || priceNum > 100_000_000_000) {
+        throw new AppError(`قیمت باکس شماره ${(index + 1).toLocaleString('fa-IR')} معتبر نیست`, 422, { field: 'boxes', errorCode: 'MISSING_REQUIRED_FIELDS' });
+      }
+      const rawId = String(box.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+      return {
+        id: rawId || `box-${crypto.randomBytes(4).toString('hex')}`,
+        name: String(box.name || '').trim().slice(0, 120),
+        imageUrl,
+        price: Math.round(priceNum),
+        chargePrice: box.chargePrice === true || box.chargePrice === 'true',
+        isDefault: box.isDefault === true || box.isDefault === 'true',
+        sortOrder: Number.isFinite(Number(box.sortOrder)) ? Number(box.sortOrder) : index
+      };
+    });
+    if (normalizedBoxes.length) {
+      let defaultFound = false;
+      for (const box of normalizedBoxes) {
+        if (box.isDefault && !defaultFound) defaultFound = true;
+        else box.isDefault = false;
+      }
+      if (!defaultFound) normalizedBoxes[0].isDefault = true;
+    }
+    payload.boxes = normalizedBoxes;
+  }
   return payload;
 }
-router.get('/csrf', (req, res) => res.json({ csrfToken: req.csrfToken() }));
+router.get('/csrf', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const deviceKey = ensureDeviceKey(req, res);
+  const csrfToken = req.csrfToken();
+  issueCsrfCookie(res, csrfToken);
+  res.json({ csrfToken, deviceKey });
+});
+router.get('/security/ban-status', asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const activeBan = req.activeSecurityBan || await findActiveBan(req);
+  if (!activeBan) {
+    return res.json({ banned: false });
+  }
+  return res.json({
+    banned: true,
+    banKey: activeBan.banKey || '',
+    isPermanent: Boolean(activeBan.isPermanent),
+    strikeNumber: Number(activeBan.strikeNumber || 1),
+    banUntil: activeBan.isPermanent ? null : (activeBan.expiresAt ? new Date(activeBan.expiresAt).toISOString() : null),
+    supportPath: '/contact'
+  });
+}));
 router.get('/media/:id', asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('تصویر پیدا نشد', 404);
   const asset = await StoredAsset.findOne({ _id: req.params.id, visibility: 'public' }).select('+data');
@@ -704,25 +826,59 @@ router.get('/me', asyncHandler(async (req, res) => {
     return res.json({ user: null });
   }
 
-  const user = await User.findById(req.session.user.id).select('fullName mobile email role status activeSessions twoFactor.enabled twoFactor.method twoFactor.exempt preferences.appearanceTheme preferences.toastCategories preferences.newsletter.enabled');
-  const activeSession = (user?.activeSessions || []).some((entry) => entry.sessionId === req.sessionID);
+  const prevSessionUser = req.session.user;
+  const user = await User.findById(prevSessionUser.id)
+    .select('fullName username mobile email role status banCount hardwareBanActive hardwareBanPermanent hardwareBanUntil mobileVerifiedAt emailVerifiedAt createdAt activeSessions twoFactor.enabled twoFactor.method twoFactor.exempt preferences.appearanceTheme preferences.toastCategories preferences.newsletter.enabled');
+  const activeSession = (user?.activeSessions || []).find((entry) => entry.sessionId === req.sessionID);
   const mfaExempt = Boolean(user?.twoFactor?.exempt);
   const mfaEnabled = Boolean(['admin', 'product_manager'].includes(user?.role) && !mfaExempt && user?.twoFactor?.enabled && user.twoFactor.method === 'totp');
-  if (!user || user.status !== 'active' || !activeSession || (mfaEnabled && !req.session.mfaVerifiedAt)) {
+  const requestDeviceHash = computeDeviceHash(req);
+  const expectedDeviceHash = activeSession?.deviceHash || req.session.deviceHash || '';
+  const deviceMismatch = Boolean(expectedDeviceHash && expectedDeviceHash !== requestDeviceHash);
+  const activeHardwareBan = Boolean(
+    user && user.role !== 'admin' && (
+      user.status === 'hardware_banned'
+      || (user.hardwareBanActive && (user.hardwareBanPermanent || (user.hardwareBanUntil && new Date(user.hardwareBanUntil).getTime() > Date.now())))
+    )
+  );
+  if (!user || user.status !== 'active' || activeHardwareBan || !activeSession || deviceMismatch || (mfaEnabled && !req.session.mfaVerifiedAt)) {
+    if (deviceMismatch && user?._id) {
+      await User.updateOne({ _id: user._id }, { $pull: { activeSessions: { sessionId: req.sessionID } } }).catch(() => {});
+    }
     req.session.destroy(() => {});
-    return res.json({ user: null });
+    clearAuthCookies(res);
+    return res.json({ user: null, ...(deviceMismatch ? { securityRevoked: true } : {}) });
   }
+  req.session.deviceHash = expectedDeviceHash || requestDeviceHash;
   await User.updateOne(
     { _id: user._id, 'activeSessions.sessionId': req.sessionID },
-    { $set: { 'activeSessions.$.lastSeenAt': new Date(), 'activeSessions.$.ip': req.ip, 'activeSessions.$.userAgent': req.get('user-agent') } }
+    { $set: { 'activeSessions.$.lastSeenAt': new Date(), 'activeSessions.$.ip': req.ip, 'activeSessions.$.userAgent': req.get('user-agent'), ...(!activeSession.deviceHash ? { 'activeSessions.$.deviceHash': requestDeviceHash } : {}) } }
   ).catch(() => {});
+
+  const accountAgeDays = user.createdAt ? (Date.now() - new Date(user.createdAt).getTime()) / 86400000 : 0;
+  const verified = Boolean(user.mobileVerifiedAt || user.emailVerifiedAt);
+  const successfulOrders = Number(prevSessionUser.successfulOrders || 0);
+  const cleanHistory = Number(user.banCount || 0) === 0;
+  const isTrusted = cleanHistory && (
+    ['admin', 'product_manager'].includes(user.role)
+    || accountAgeDays >= 30
+    || (verified && (accountAgeDays >= 14 || successfulOrders >= 1))
+  );
 
   req.session.user = {
     id: String(user._id),
     role: user.role,
     fullName: user.fullName,
+    username: user.username || prevSessionUser.username,
     mobile: user.mobile,
     email: user.email,
+    createdAt: user.createdAt ? new Date(user.createdAt).toISOString() : (prevSessionUser.createdAt || null),
+    accountAgeDays: Math.floor(accountAgeDays),
+    verified,
+    successfulOrders,
+    trusted: isTrusted,
+    banCount: Number(user.banCount || 0),
+    hardwareBanActive: false,
     mfaEnabled,
     mfaExempt,
     appearanceTheme: user.preferences?.appearanceTheme || 'forest',
@@ -758,7 +914,9 @@ function prepareCampaignPayload(payload = {}) {
   payload.experimentWeight = Math.max(1, Math.min(99, Number(payload.experimentWeight || 50)));
   if (payload.experimentEnabled && !payload.experimentKey) throw new AppError('برای آزمون A/B یک شناسه مشترک وارد کنید', 422);
   for (const field of ['goal', 'budget', 'spent', 'targetRevenue']) delete payload[field];
+  if (!payload.poster && payload.mobilePoster) payload.poster = payload.mobilePoster;
   if (!payload.poster) throw new AppError('پوستر کمپین را انتخاب کنید', 422);
+  payload.mobilePoster = '';
   if (!payload.utmSource) payload.utmSource = 'homepage';
   if (!payload.utmMedium) payload.utmMedium = 'hero';
   const posterSeed = String(payload.poster || '').split('/').pop()?.split('.')[0] || '';
@@ -770,7 +928,7 @@ function prepareCampaignPayload(payload = {}) {
   for (const field of ['utmSource', 'utmMedium', 'utmCampaign', 'utmTerm', 'utmContent', 'utmId']) {
     if (payload[field]) payload[field] = String(payload[field]).trim().toLowerCase().replace(/[\u200c\s]+/g, '-').replace(/-+/g, '-').slice(0, 120);
   }
-  for (const field of ['link', 'poster', 'mobilePoster']) {
+  for (const field of ['link', 'poster']) {
     if (payload[field] && !safeHttpUrl(payload[field])) throw new AppError(`${field} باید آدرس امن HTTP/HTTPS یا مسیر داخلی باشد`, 422);
   }
 }
@@ -874,11 +1032,10 @@ router.get('/home', asyncHandler(async (req, res) => {
      in an activated «تخفیف ویژه» batch appears in this section. */
   const activeFlashFilter = { ...visibleProductFilter, ...liveSpecialDiscountQuery(now) };
 
-  const [banners, campaigns, categories, featuredRows, newestRows, bestSellingRows, discountedRows, flashSaleRows, categoryTreeRows] = await Promise.all([
+  const [banners, campaigns, categories, newestRows, bestSellingRows, discountedRows, flashSaleRows, categoryTreeRows] = await Promise.all([
     HomepageBanner.find({ active: true }).sort('order').limit(5),
     Campaign.find(activeCampaignFilter(now)).sort({ order: 1, createdAt: -1 }).limit(8),
     Category.find({ visible: true, deletedAt: { $exists: false }, $or: [{ parent: { $exists: false } }, { parent: null }] }).sort('order title').limit(8),
-    Product.find({ ...visibleProductFilter, featured: true }).limit(5),
     Product.find(visibleProductFilter).sort('-createdAt').limit(5),
     Product.find(visibleProductFilter).sort('-soldCount').limit(5),
     Product.find(activeDiscountFilter).limit(5),
@@ -886,7 +1043,6 @@ router.get('/home', asyncHandler(async (req, res) => {
     Category.find({ deletedAt: { $exists: false } }).select('_id parent title order visible')
   ]);
   const visibleTreeRows = visibleCategoryTree(categoryTreeRows);
-  const featured = featuredRows.map((product) => attachCategoryMetadata(product, visibleTreeRows));
   const newest = newestRows.map((product) => attachCategoryMetadata(product, visibleTreeRows));
   const bestSelling = bestSellingRows.map((product) => attachCategoryMetadata(product, visibleTreeRows));
   const discounted = discountedRows.map((product) => attachCategoryMetadata(product, visibleTreeRows));
@@ -894,7 +1050,7 @@ router.get('/home', asyncHandler(async (req, res) => {
   const selectedCampaigns = selectCampaignExperiments(campaigns, req);
   const completeExperiments = completeExperimentKeys(campaigns);
   await recordExperimentExposure(AnalyticsEvent, req, selectedCampaigns.filter((campaign) => completeExperiments.has(String(campaign.experimentKey || '').toLowerCase())));
-  const payload = { banners, campaigns: selectedCampaigns, categories, featured, newest, bestSelling, discounted, flashSale };
+  const payload = { banners, campaigns: selectedCampaigns, categories, newest, bestSelling, discounted, flashSale };
   if (req.query.render === 'html') payload.html = frontendRenderer.renderHomeSections(payload, await productInteractionState(req));
   res.json(payload);
 }));
@@ -1031,8 +1187,8 @@ router.post('/auth/register/verify', authLimiter, recoveryIdentityLimiter, [
   user.mobileVerificationAttempts = 0;
   user.mobileVerificationSentAt = undefined;
   await user.save();
-  await Wallet.findOneAndUpdate({ user: user._id }, { user: user._id }, { upsert: true, new: true });
-  const sessionUser = await establishSession(req, user);
+  await Wallet.findOneAndUpdate({ user: user._id }, { user: user._id }, { upsert: true, returnDocument: 'after' });
+  const sessionUser = await establishSession(req, res, user);
   res.status(201).json({ message: 'شماره موبایل تأیید شد؛ حساب شما آماده است', user: sessionUserForClient(sessionUser) });
 }));
 
@@ -1093,6 +1249,7 @@ router.post('/auth/login', authLimiter, authIdentityLimiter, [body('identity').n
   }).select('+passwordHash +twoFactor.secretEncrypted +twoFactor.recoveryCodeHashes');
   if (!user || !(await bcrypt.compare(String(req.body.password || ''), user.passwordHash))) {
     await LoginFailureLog.create({ identity, ip: req.ip, userAgent: req.get('user-agent'), reason: 'invalid_credentials' });
+    await recordFailedLogin(req).catch(() => {});
     throw new AppError('نام کاربری یا رمز عبور نادرست است', 401);
   }
   if (user.status !== 'active') {
@@ -1107,7 +1264,7 @@ router.post('/auth/login', authLimiter, authIdentityLimiter, [body('identity').n
     await saveSession(req);
     return res.status(202).json({ message: 'کد برنامه احراز هویت یا کد بازیابی را وارد کنید', mfaRequired: true });
   }
-  const sessionUser = await establishSession(req, user, { rememberMe });
+  const sessionUser = await establishSession(req, res, user, { rememberMe });
   const mfaSetupRequired = env.enforceAdminMfa
     && sessionUser.role === 'admin'
     && !sessionUser.mfaEnabled
@@ -1142,13 +1299,14 @@ router.post('/auth/mfa/verify', authLimiter, mfaChallengeLimiter, asyncHandler(a
   }
   if (!result.valid && !recoveryCodeUsed) {
     await LoginFailureLog.create({ identity: String(user._id), ip: req.ip, userAgent: req.get('user-agent'), reason: 'invalid_mfa' });
+    await recordFailedLogin(req).catch(() => {});
     throw new AppError('کد احراز هویت معتبر نیست', 401);
   }
 
   if (result.valid) user.twoFactor.lastUsedTimeStep = result.timeStep;
   if (recoveryCodeUsed) user.twoFactor.recoveryCodeHashes = user.twoFactor.recoveryCodeHashes.filter((hash) => hash !== recoveryHash);
   await user.save();
-  const sessionUser = await establishSession(req, user, { rememberMe: Boolean(pending.rememberMe) });
+  const sessionUser = await establishSession(req, res, user, { rememberMe: Boolean(pending.rememberMe) });
   return res.json({
     message: recoveryCodeUsed ? 'ورود انجام شد؛ این کد بازیابی دیگر قابل استفاده نیست' : 'ورود دومرحله‌ای با موفقیت انجام شد',
     user: sessionUserForClient(sessionUser),
@@ -1242,12 +1400,7 @@ router.post('/auth/logout', requireAuth, (req, res) => {
   ).catch(() => {});
 
   req.session.destroy(() => {
-    res.clearCookie(env.sessionCookieName, {
-      httpOnly: true,
-      secure: env.isProduction,
-      sameSite: env.sessionCookieSameSite,
-      path: '/'
-    });
+    clearAuthCookies(res);
     res.json({ message: 'با موفقیت خارج شدید' });
   });
 });
@@ -1383,6 +1536,13 @@ router.post('/contact', supportWriteLimiter, asyncHandler(async (req, res, next)
   });
 }), attachmentUpload.array('attachments', 3), validateUploadedFiles, [body('fullName').isLength({ min: 2 }).withMessage('نام معتبر نیست'), body('subject').isLength({ min: 2 }).withMessage('موضوع معتبر نیست'), body('message').isLength({ min: 2, max: 3000 }).withMessage('پیام باید بین ۲ تا ۳۰۰۰ کاراکتر باشد')], asyncHandler(async (req, res) => {
   ensureValid(req);
+  const activeBan = req.activeSecurityBan || await findActiveBan(req);
+  if (activeBan) {
+    const quota = await checkBannedSupportQuota(req, activeBan);
+    if (!quota.allowed) {
+      throw new AppError(`حداکثر ${quota.limit.toLocaleString('fa-IR')} تیکت پشتیبانی در ۲۴ ساعت برای دستگاه محدودشده مجاز است.`, 429);
+    }
+  }
   const payload = sanitizeObject(req.body);
   const attachments = await uploadedAttachments(req.files, req.session?.user?.id);
   const contactPayload = {
@@ -1394,6 +1554,14 @@ router.post('/contact', supportWriteLimiter, asyncHandler(async (req, res, next)
   };
   const ticketToken = crypto.randomBytes(24).toString('hex');
   const message = await ContactMessage.create({ ...contactPayload, attachments });
+  const banContext = activeBan ? {
+    banId: activeBan._id && mongoose.isValidObjectId(activeBan._id) ? activeBan._id : undefined,
+    banKey: activeBan.banKey,
+    deviceHash: activeBan.deviceHash,
+    strikeNumber: Number(activeBan.strikeNumber || 1),
+    isPermanent: Boolean(activeBan.isPermanent),
+    reason: activeBan.reason
+  } : undefined;
   const ticket = await SupportTicket.create({
     user: req.session?.user?.id,
     source: 'contact',
@@ -1404,9 +1572,21 @@ router.post('/contact', supportWriteLimiter, asyncHandler(async (req, res, next)
     message: contactPayload.message,
     attachments,
     guestTokenHash: ticketTokenHash(ticketToken),
+    ...(banContext ? { banContext, priority: 'high' } : {}),
     status: 'open'
   });
-  await Notification.create({ audience: 'admin', category: 'tickets', title: 'پیام تماس جدید', message: `پیام جدید با موضوع ${message.subject} ثبت شد`, actionUrl: `${env.adminPanelPath}#tickets`, resourceType: 'ticket', resourceId: String(ticket._id) });
+  if (activeBan) recordBannedSupportTicketCreated(activeBan);
+  await Notification.create({
+    audience: 'admin',
+    category: 'tickets',
+    title: activeBan ? 'تیکت اعتراض از دستگاه بن‌شده' : 'پیام تماس جدید',
+    message: activeBan
+      ? `درخواست بررسی از دستگاه محدودشده (${activeBan.isPermanent ? 'بن دائمی' : `نوبت ${activeBan.strikeNumber}`}) با موضوع «${message.subject}» ثبت شد`
+      : `پیام جدید با موضوع ${message.subject} ثبت شد`,
+    actionUrl: `${env.adminPanelPath}#tickets`,
+    resourceType: 'ticket',
+    resourceId: String(ticket._id)
+  });
   await rememberGuestTicket(req, ticket._id, ticketToken);
   realtime.publishLiveEvent('ticket:update', {
     ticketId: String(ticket._id),
@@ -1436,7 +1616,7 @@ router.post('/contact/tickets/:id/replies', supportWriteLimiter, attachmentUploa
   const ticket = await SupportTicket.findOneAndUpdate(
     filter,
     { $push: { replies: { message: replyMessage, role: 'guest', attachments } }, $set: { status: 'open' } },
-    { new: true }
+    { returnDocument: 'after' }
   ).populate('replies.by', 'fullName role');
   if (!ticket) throw new AppError('گفت‌وگو بسته شده یا پیدا نشد', 404);
   await Notification.create({ audience: 'admin', category: 'tickets', title: 'پیام جدید پشتیبانی', message: `پیام جدید در تیکت ${ticket.subject} ثبت شد`, actionUrl: `${env.adminPanelPath}#tickets`, resourceType: 'ticket', resourceId: String(ticket._id) });
@@ -1452,7 +1632,7 @@ router.patch('/contact/tickets/:id/close', supportWriteLimiter, asyncHandler(asy
   const ticket = await SupportTicket.findOneAndUpdate(
     filter,
     { $set: { status: 'closed', closedAt: new Date(), closedBy: 'user' } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!ticket) throw new AppError('گفت‌وگو پیدا نشد یا دسترسی ندارید', 404);
   if (req.session?.guestTicketTokens) {
@@ -1684,7 +1864,7 @@ router.post('/recommendations/quiz', recommendationLimiter, asyncHandler(async (
 
   const candidateDocuments = await Product.find(filter)
     .populate('category', 'title')
-    .sort({ featured: -1, soldCount: -1, ratingAverage: -1 })
+    .sort({ soldCount: -1, ratingAverage: -1 })
     .limit(400);
   const candidates = candidateDocuments.map((product) => attachCategoryMetadata(product, categories));
 
@@ -1815,29 +1995,39 @@ function discussionDisplayName(user) {
 }
 
 function discussionActionUrl(product, entryId) {
-  return `/product?slug=${encodeURIComponent(product.slug)}#discussion-${entryId}`;
+  return `/product/${encodeURIComponent(product.slug)}#discussion-${entryId}`;
 }
 
-async function productDiscussionPayload(req, productId) {
+async function productDiscussionPayload(req, productId, reviewDocuments = null) {
   const rows = await ProductQuestion.find({ product: productId, status: { $ne: 'rejected' } })
     .populate('user', 'fullName role')
     .populate('answeredBy', 'fullName role')
     .sort('createdAt');
   const authorIds = [...new Set(rows.map((row) => String(row.user?._id || row.user || '')).filter(mongoose.isValidObjectId))];
-  const buyerIds = new Set(authorIds.length ? (await Order.distinct('user', {
-    user: { $in: authorIds },
-    paymentStatus: 'success',
-    status: { $nin: ['canceled', 'refunded'] },
-    deletedAt: { $exists: false },
-    'items.product': productId
-  })).map(String) : []);
-  // Visibility and threading live in a pure module so the "who can see a removed
-  // comment" rule is unit-testable without a database.
+  const [buyerUserIds, productReviews] = await Promise.all([
+    authorIds.length ? Order.distinct('user', {
+      user: { $in: authorIds },
+      paymentStatus: 'success',
+      status: { $nin: ['canceled', 'refunded'] },
+      deletedAt: { $exists: false },
+      'items.product': productId
+    }) : Promise.resolve([]),
+    Array.isArray(reviewDocuments)
+      ? Promise.resolve(reviewDocuments)
+      : (authorIds.length ? Review.find({ product: productId, user: { $in: authorIds } }).select('user rating').lean() : Promise.resolve([]))
+  ]);
+  const buyerIds = new Set(buyerUserIds.map(String));
+  const ratingMap = new Map();
+  for (const rev of productReviews) {
+    const uid = String(rev.user?._id || rev.user || '');
+    if (uid && Number(rev.rating) >= 1 && Number(rev.rating) <= 5) ratingMap.set(uid, Number(rev.rating));
+  }
   return serializeDiscussions(rows, {
     actorId: String(req.session?.user?.id || ''),
     actorIsAdmin: req.session?.user?.role === 'admin',
     displayName: discussionDisplayName,
-    isBuyer: (userId) => buyerIds.has(userId)
+    isBuyer: (userId) => buyerIds.has(userId),
+    ratingByUser: (userId) => ratingMap.get(userId) || null
   });
 }
 
@@ -1882,12 +2072,12 @@ router.get('/products/:slug', asyncHandler(async (req, res) => {
   // What this visitor may do about reviewing, decided on the server. The client
   // uses it only to choose what to offer; the write route checks again.
   const viewerId = req.session?.user?.id;
-  const canReview = viewerId ? Boolean(await deliveredOrderForProduct(viewerId, product._id)) : false;
+  const canReview = viewerId ? Boolean(await purchasedOrderForProduct(viewerId, product._id)) : false;
   const myReview = viewerId
     ? await Review.findOne({ user: viewerId, product: product._id }).select('rating comment').lean()
     : null;
   await Product.updateOne({ _id: product._id }, { $inc: { viewCount: 1 } }).catch(() => {});
-  const discussions = await productDiscussionPayload(req, product._id);
+  const discussions = await productDiscussionPayload(req, product._id, reviewDocuments);
   const relatedCategories = [...new Set((product.categoryPaths || []).flatMap((path) => path.ids.length > 1 ? path.ids.slice(1) : path.ids))];
   const relatedDocuments = relatedCategories.length
     ? await Product.find({ $or: [{ category: { $in: relatedCategories } }, { categories: { $in: relatedCategories } }], _id: { $ne: product._id }, status: 'active', deletedAt: { $exists: false } }).limit(20)
@@ -1944,6 +2134,17 @@ async function deliveredOrderForProduct(userId, productId) {
     'items.product': productId,
     deletedAt: { $exists: false }
   }).select('_id').sort('-deliveredAt').lean();
+}
+
+async function purchasedOrderForProduct(userId, productId) {
+  if (!mongoose.isValidObjectId(productId)) return null;
+  return Order.findOne({
+    user: userId,
+    paymentStatus: 'success',
+    status: { $nin: ['canceled', 'refunded'] },
+    'items.product': productId,
+    deletedAt: { $exists: false }
+  }).select('_id').sort('-createdAt').lean();
 }
 
 const REVIEW_NOT_DELIVERED = 'ثبت نظر فقط برای کالایی ممکن است که خریده‌اید و آن را تحویل گرفته‌اید.';
@@ -2005,7 +2206,7 @@ router.post('/products/:id/reviews', requireAuth, [body('rating').isInt({ min: 1
         comment: String(sanitizeObject(req.body).comment || '').slice(0, 1200)
       }
     },
-    { upsert: true, new: true, runValidators: true }
+    { upsert: true, returnDocument: 'after', runValidators: true }
   );
   // Published immediately, so the average moves with it in the same request.
   const rating = await recomputeProductRating(req.params.id);
@@ -2015,18 +2216,43 @@ router.post('/products/:id/reviews', requireAuth, [body('rating').isInt({ min: 1
   realtime.publishLiveEvent('content:update', { resource: 'products' });
   res.status(201).json({ message: 'نظر شما ثبت شد و روی صفحه محصول نمایش داده می‌شود', ...rating });
 }));
-router.post('/products/:id/discussions', requireAuth, [body('message').isLength({ min: 3, max: 1000 }).withMessage('متن نظر یا پرسش معتبر نیست')], asyncHandler(async (req, res) => {
+router.post('/products/:id/discussions', requireAuth, [
+  body('message').isLength({ min: 3, max: 1000 }).withMessage('متن نظر یا پرسش معتبر نیست'),
+  body('rating').optional({ checkFalsy: true }).isInt({ min: 1, max: 5 }).withMessage('امتیاز معتبر نیست')
+], asyncHandler(async (req, res) => {
   ensureValid(req);
   if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('محصول معتبر نیست', 422);
   const product = await Product.findOne({ _id: req.params.id, status: 'active', deletedAt: { $exists: false } }).select('title slug');
   if (!product) throw new AppError('محصول پیدا نشد', 404);
   const data = sanitizeObject(req.body);
   const isQuestion = data.isQuestion === true || data.isQuestion === 'true' || data.isQuestion === 'on' || data.isQuestion === '1';
+  const rawRating = data.rating !== undefined && data.rating !== '' && data.rating !== null ? Number(data.rating) : null;
+  let validatedRating;
+  let ratingSummaryResult = null;
+  if (rawRating !== null) {
+    if (!Number.isInteger(rawRating) || rawRating < 1 || rawRating > 5) throw new AppError('امتیاز باید بین ۱ تا ۵ ستاره باشد', 422);
+    const purchaseOrder = await purchasedOrderForProduct(req.session.user.id, product._id);
+    if (!purchaseOrder) throw new AppError('ثبت امتیاز فقط برای خریداران این محصول امکان‌پذیر است', 403);
+    validatedRating = rawRating;
+    await Review.findOneAndUpdate(
+      { user: req.session.user.id, product: product._id },
+      {
+        $set: {
+          order: purchaseOrder._id,
+          rating: validatedRating,
+          comment: String(data.message || '').slice(0, 1200)
+        }
+      },
+      { upsert: true, returnDocument: 'after', runValidators: true }
+    );
+    ratingSummaryResult = await recomputeProductRating(product._id);
+  }
   const entry = await ProductQuestion.create({
     user: req.session.user.id,
     product: product._id,
     question: data.message,
     isQuestion,
+    ...(validatedRating ? { rating: validatedRating } : {}),
     status: 'published'
   });
   const actionUrl = discussionActionUrl(product, entry._id);
@@ -2043,7 +2269,13 @@ router.post('/products/:id/discussions', requireAuth, [body('message').isLength(
     realtime.publishLiveEvent('notification:update', { audience: 'admin', notificationId: String(notification._id) });
   }
   realtime.publishLiveEvent('content:update', { resource: 'product-discussions', resourceId: String(product._id) });
-  res.status(201).json({ message: isQuestion ? 'پرسش شما ثبت شد' : 'نظر شما ثبت شد', entryId: String(entry._id), actionUrl });
+  if (ratingSummaryResult) realtime.publishLiveEvent('content:update', { resource: 'products' });
+  res.status(201).json({
+    message: validatedRating ? 'نظر و امتیاز شما ثبت شد' : (isQuestion ? 'پرسش شما ثبت شد' : 'پیام شما ثبت شد'),
+    entryId: String(entry._id),
+    actionUrl,
+    ...(ratingSummaryResult || {})
+  });
 }));
 
 router.post('/products/:product/discussions/:parent/replies', requireAuth, [body('message').isLength({ min: 2, max: 1000 }).withMessage('متن پاسخ معتبر نیست')], asyncHandler(async (req, res) => {
@@ -2137,13 +2369,17 @@ router.post('/products/:id/back-in-stock', requireAuth, asyncHandler(async (req,
   await StockNotification.findOneAndUpdate(
     { user: req.session.user.id, product: req.params.id, variantSku },
     { $set: { user: req.session.user.id, product: req.params.id, variantSku }, $unset: { notifiedAt: '' } },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
   res.json({ message: 'درخواست اطلاع‌رسانی موجود شدن کالا ثبت شد' });
 }));
 router.get('/cart', requireAuth, asyncHandler(async (req, res) => {
-  const cart = await Cart.findOne({ user: req.session.user.id }).populate('items.product').populate('savedForLater.product');
-  if (!cart) return res.json(req.query.render === 'html' ? { html: frontendRenderer.renderCart({}) } : null);
+  const [cart, checkoutSetting] = await Promise.all([
+    Cart.findOne({ user: req.session.user.id }).populate('items.product').populate('savedForLater.product'),
+    StoreSetting.findOne({ key: 'checkoutEnabled' }).select('value').lean()
+  ]);
+  const checkoutEnabled = !(checkoutSetting && checkoutSetting.value === false);
+  if (!cart) return res.json(req.query.render === 'html' ? { checkoutEnabled, html: frontendRenderer.renderCart({ checkoutEnabled }) } : { checkoutEnabled, items: [], savedForLater: [] });
   let summary = null;
   let summaryError = '';
   if (cart.items?.length) {
@@ -2151,11 +2387,6 @@ router.get('/cart', requireAuth, asyncHandler(async (req, res) => {
     try {
       summary = await calculateCart(cart.items, cart.couponCode, { userId: req.session.user.id, freeShippingMinimum });
     } catch (error) {
-      // calculateCart is strict on purpose -- checkout must refuse a cart it
-      // cannot fulfil. But for *display* a customer whose basket contains one
-      // sold-out line should still see what the rest costs, rather than an
-      // error where the total should be. So the unavailable lines are dropped
-      // and the remainder priced; checkout stays blocked either way.
       const available = (cart.items || []).filter((item) => {
         const product = item.product;
         if (!product) return false;
@@ -2173,7 +2404,7 @@ router.get('/cart', requireAuth, asyncHandler(async (req, res) => {
       }
     }
   }
-  const payload = { ...cart.toObject(), summary, summaryError };
+  const payload = { ...cart.toObject(), summary, summaryError, checkoutEnabled };
   if (req.query.render === 'html') payload.html = frontendRenderer.renderCart(payload);
   res.json(payload);
 }));
@@ -2262,7 +2493,7 @@ router.post('/cart/coupon', requireAuth, asyncHandler(async (req, res) => {
   const couponCode = String(sanitizeObject(req.body).couponCode || '').trim();
   if (!couponCode) throw new AppError('کد تخفیف را وارد کنید', 422);
   if (couponCode.length > 80) throw new AppError('کد تخفیف بیش از حد طولانی است', 422);
-  const cart = await Cart.findOneAndUpdate({ user: req.session.user.id }, { couponCode }, { new: true, upsert: true });
+  const cart = await Cart.findOneAndUpdate({ user: req.session.user.id }, { couponCode }, { returnDocument: 'after', upsert: true });
   const freeShippingMinimum = await numericStoreSetting('freeShippingMinimum', 1500000);
   const calc = await calculateCart(cart.items, cart.couponCode, { userId: req.session.user.id, freeShippingMinimum });
   const message = calc.couponStatus === 'applied' ? 'کد تخفیف اعمال شد' : (calc.couponMessage || 'کد تخفیف نامعتبر است');
@@ -2428,12 +2659,12 @@ async function reserveOrderCoupon(order, couponId, session) {
     ? await DiscountCode.findOneAndUpdate(
       { ...commonFilter, usedBy: { $elemMatch: { user: order.user, count: { $lt: perUserLimit } } } },
       { $inc: { usedCount: 1, 'usedBy.$.count': 1 } },
-      sessionOptions(session, { new: true })
+      sessionOptions(session, { returnDocument: 'after' })
     )
     : await DiscountCode.findOneAndUpdate(
       { ...commonFilter, usedBy: { $not: { $elemMatch: { user: order.user } } } },
       { $inc: { usedCount: 1 }, $push: { usedBy: { user: order.user, count: 1 } } },
-      sessionOptions(session, { new: true })
+      sessionOptions(session, { returnDocument: 'after' })
     );
   if (!reserved) throw new AppError('ظرفیت کد تخفیف در همین لحظه تکمیل شد؛ مبلغ سفارش را دوباره بررسی کنید', 409);
   order.couponReservedAt = new Date();
@@ -2446,7 +2677,7 @@ async function restoreReservedOrderCoupon(order, session) {
   const coupon = await DiscountCode.findOneAndUpdate(
     { _id: order.coupon, usedCount: { $gt: 0 }, usedBy: { $elemMatch: { user: order.user, count: { $gt: 0 } } } },
     { $inc: { usedCount: -1, 'usedBy.$.count': -1 } },
-    sessionOptions(session, { new: true })
+    sessionOptions(session, { returnDocument: 'after' })
   );
   if (coupon) {
     await DiscountCode.updateOne(
@@ -2486,7 +2717,7 @@ async function finalizeWalletPurchase(orderId, session, description = 'پردا�
   return WalletTransaction.findOneAndUpdate(
     { referenceId: String(orderId), type: 'purchase', status: 'pending' },
     { $set: { status: 'success', description } },
-    sessionOptions(session, { new: true })
+    sessionOptions(session, { returnDocument: 'after' })
   );
 }
 
@@ -2497,7 +2728,7 @@ async function applyWalletDeposit(payment, session) {
   const wallet = await Wallet.findOneAndUpdate(
     { user: payment.user },
     { $setOnInsert: { user: payment.user, balance: 0 } },
-    sessionOptions(session, { upsert: true, new: true, setDefaultsOnInsert: true })
+    sessionOptions(session, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true })
   );
   const walletBefore = await Wallet.findOneAndUpdate(
     { _id: wallet._id },
@@ -2578,7 +2809,7 @@ async function releaseWalletReservation(orderId, reason) {
       const reservedOrder = await sessionQuery(Order.findOneAndUpdate(
         { _id: orderId, paymentStatus: 'pending', stockReservedAt: { $exists: true }, stockReleasedAt: { $exists: false } },
         { $currentDate: stamps, $set: { stockReleasedAt: new Date(), status: 'canceled', paymentStatus: terminalPaymentStatus } },
-        { new: true }
+        { returnDocument: 'after' }
       ), session);
       if (reservedOrder) {
         await restoreReservedOrderStock(reservedOrder, session);
@@ -2678,6 +2909,7 @@ router.get('/checkout/prefill', requireAuth, asyncHandler(async (req, res) => {
     address: { ...(address?.toObject?.() || {}), ...(user?.preferences?.checkout?.toObject?.() || user?.preferences?.checkout || {}) },
     paymentMethod: user?.preferences?.defaultPaymentMethod || 'zarinpal',
     couponCode: cart?.couponCode || '',
+    checkoutEnabled: ((await StoreSetting.findOne({ key: 'checkoutEnabled' }).select('value').lean())?.value) !== false,
     // How long the stock is held once the order is placed, so the confirmation
     // step can tell the customer before they commit.
     reservationMinutes: env.checkoutReservationMinutes
@@ -2694,26 +2926,43 @@ router.get('/checkout/prefill', requireAuth, asyncHandler(async (req, res) => {
  * writes nothing.
  */
 router.post('/checkout/quote', requireAuth, asyncHandler(async (req, res) => {
+  const checkoutSetting = await StoreSetting.findOne({ key: 'checkoutEnabled' }).select('value').lean();
+  if (checkoutSetting && checkoutSetting.value === false) {
+    throw new AppError('عملیات ناموفق بود', 503, { errorCode: 'ORDERING_DISABLED' });
+  }
   const cart = await Cart.findOne({ user: req.session.user.id });
-  if (!cart?.items?.length) throw new AppError('سبد خرید شما خالی است', 422);
+  if (!cart?.items?.length) throw new AppError('سبد خرید شما خالی است', 422, { errorCode: 'EMPTY_CART' });
+  const body = sanitizeObject(req.body);
   const freeShippingSetting = await StoreSetting.findOne({ key: 'freeShippingMinimum' }).select('value');
-  const requestedShipping = String(sanitizeObject(req.body).shippingMethod || '').trim();
+  const requestedShipping = String(body.shippingMethod || '').trim();
   const shippingMethodId = mongoose.isValidObjectId(requestedShipping) ? requestedShipping : undefined;
-  const calc = await calculateCart(cart.items, sanitizeObject(req.body).discountCode || cart.couponCode, {
+  const calc = await calculateCart(cart.items, body.discountCode || cart.couponCode, {
     userId: req.session.user.id,
     shippingMethodId,
+    boxSelections: body.boxSelections,
     freeShippingMinimum: Number(freeShippingSetting?.value ?? 1500000)
   });
   res.json({
     subtotal: calc.subtotal,
     discountTotal: calc.discountTotal,
+    boxTotal: calc.boxTotal || 0,
     goodsTotal: calc.goodsTotal,
+    items: (calc.items || []).map((entry) => ({
+      product: String(entry.product),
+      variantSku: entry.variantSku || '',
+      price: entry.price || 0,
+      boxId: entry.boxId || '',
+      boxName: entry.boxName || '',
+      boxImageUrl: entry.boxImageUrl || '',
+      boxUnitPrice: entry.boxUnitPrice || 0,
+      boxTotalPrice: entry.boxTotalPrice || 0
+    })),
     // Only quote shipping once a method has actually been chosen; otherwise the
     // customer is shown a price for a service they have not selected.
     shippingChosen: Boolean(shippingMethodId),
     shippingCost: shippingMethodId ? calc.shippingCost : null,
     shippingMethodTitle: shippingMethodId ? (calc.shippingMethod?.title || '') : '',
-    finalAmount: shippingMethodId ? calc.finalAmount : calc.goodsTotal,
+    finalAmount: shippingMethodId ? calc.finalAmount : (calc.goodsTotal + (calc.boxTotal || 0)),
     couponStatus: calc.couponStatus,
     couponMessage: calc.couponMessage
   });
@@ -2724,11 +2973,15 @@ router.post('/checkout', requireAuth, checkoutLimiter, paymentLimiter, asyncHand
     StoreSetting.findOne({ key: 'checkoutEnabled' }).select('value'),
     StoreSetting.findOne({ key: 'freeShippingMinimum' }).select('value')
   ]);
-  if (checkoutSetting && checkoutSetting.value === false) throw new AppError('ثبت سفارش موقتاً غیرفعال است', 503);
+  if (checkoutSetting && checkoutSetting.value === false) {
+    throw new AppError('عملیات ناموفق بود', 503, { errorCode: 'ORDERING_DISABLED' });
+  }
   const currentUserRecord = await User.findById(req.session.user.id).select('status mobile mobileVerifiedAt createdAt');
-  if (!currentUserRecord || currentUserRecord.status !== 'active') throw new AppError('حساب کاربری شما فعال نیست و امکان ثبت سفارش ندارد', 403);
+  if (!currentUserRecord || currentUserRecord.status !== 'active') {
+    throw new AppError('حساب کاربری شما فعال نیست و امکان ثبت سفارش ندارد', 403, { errorCode: 'UNAUTHORIZED' });
+  }
   const idempotencyKey = validIdempotencyKey(req.get('Idempotency-Key'));
-  if (!idempotencyKey) throw new AppError('هدر Idempotency-Key معتبر برای ثبت سفارش الزامی است', 422);
+  if (!idempotencyKey) throw new AppError('پر کردن فیلدهای الزامی اجباری است', 422, { errorCode: 'MISSING_REQUIRED_FIELDS' });
   const existingOrder = await Order.findOne({ user: req.session.user.id, idempotencyKey });
   if (existingOrder) {
     const existingPayment = await Payment.findOne({ order: existingOrder._id });
@@ -2741,52 +2994,77 @@ router.post('/checkout', requireAuth, checkoutLimiter, paymentLimiter, asyncHand
     if (existingPayment?.status === 'pending' && existingPayment.authority) {
       return res.json({ message: 'ادامه پرداخت سفارش قبلی', redirectUrl: zarinpal.startPayUrl(existingPayment.authority), orderNumber: existingOrder.orderNumber, idempotentReplay: true });
     }
-    throw new AppError('این تلاش ثبت سفارش قبلاً ناموفق بوده است؛ با کلید جدید دوباره تلاش کنید', 409);
+    throw new AppError('این تلاش ثبت سفارش قبلاً ناموفق بوده است؛ با کلید جدید دوباره تلاش کنید', 409, { errorCode: 'PAYMENT_GATEWAY_ERROR', hasAlternativeGateway: false });
   }
   const cart = await Cart.findOne({ user: req.session.user.id });
-  if (!cart || !cart.items?.length) throw new AppError('سبد خرید شما خالی است', 400);
-  const addressPayload = sanitizeObject(req.body.address);
+  if (!cart || !cart.items?.length) throw new AppError('سبد خرید شما خالی است', 400, { errorCode: 'EMPTY_CART' });
+  const body = sanitizeObject(req.body);
+  const addressPayload = sanitizeObject(body.address);
   // Naming the field that is wrong, rather than saying the form is incomplete.
   // The client validates too, but only this side of it can be trusted, so the
   // rule and the wording both live here and the client reuses them.
   const requiredAddressFields = [
     ['receiverName', 'نام و نام خانوادگی گیرنده را وارد کنید'],
     ['mobile', 'شماره موبایل گیرنده را وارد کنید'],
-    ['city', 'شهر مقصد را وارد کنید'],
+    ['province', 'استان مقصد را انتخاب کنید'],
+    ['city', 'شهر مقصد را انتخاب کنید'],
     ['line', 'نشانی کامل را وارد کنید']
   ];
   for (const [field, message] of requiredAddressFields) {
-    if (!String(addressPayload[field] || '').trim()) throw new AppError(message, 422, { field });
+    if (!String(addressPayload[field] || '').trim()) {
+      throw new AppError(message, 422, { field, errorCode: 'MISSING_REQUIRED_FIELDS' });
+    }
+  }
+  const checkoutLocation = iranLocations.validateProvinceCity(addressPayload.province, addressPayload.city, { required: true });
+  if (!checkoutLocation.valid) {
+    throw new AppError(checkoutLocation.error, 422, { field: checkoutLocation.field || 'city', errorCode: 'MISSING_REQUIRED_FIELDS' });
   }
   if (!/^09\d{9}$/.test(String(addressPayload.mobile || ''))) {
-    throw new AppError('شماره موبایل گیرنده باید ۱۱ رقم و به شکل ۰۹۱۲۳۴۵۶۷۸۹ باشد', 422, { field: 'mobile' });
+    throw new AppError('شماره موبایل گیرنده باید ۱۱ رقم و به شکل ۰۹۱۲۳۴۵۶۷۸۹ باشد', 422, { field: 'mobile', errorCode: 'MISSING_REQUIRED_FIELDS' });
   }
   addressPayload.receiverName = String(addressPayload.receiverName).slice(0, 120);
   addressPayload.mobile = String(addressPayload.mobile).slice(0, 20);
-  addressPayload.province = String(addressPayload.province || '').slice(0, 100);
-  addressPayload.city = String(addressPayload.city).slice(0, 100);
+  addressPayload.province = checkoutLocation.province;
+  addressPayload.city = checkoutLocation.city;
   addressPayload.postalCode = String(addressPayload.postalCode || '').slice(0, 20);
   addressPayload.line = String(addressPayload.line).slice(0, 500);
-  if (req.body.shippingMethod && !mongoose.isValidObjectId(req.body.shippingMethod)) throw new AppError('روش ارسال معتبر نیست', 422);
+  if (body.shippingMethod && !mongoose.isValidObjectId(body.shippingMethod)) {
+    throw new AppError('روش ارسال معتبر نیست', 422, { field: 'shippingMethod', errorCode: 'MISSING_REQUIRED_FIELDS' });
+  }
   // A shipping method has to be chosen, not inferred. calculateCart will happily
   // fall back to the first active method, which meant an order could be placed
   // -- and charged -- for a delivery service the customer never picked.
-  const requestedShippingMethod = String(sanitizeObject(req.body).shippingMethod || '').trim();
+  const requestedShippingMethod = String(body.shippingMethod || '').trim();
   if (!mongoose.isValidObjectId(requestedShippingMethod)) {
-    throw new AppError('روش ارسال را انتخاب کنید', 422);
+    throw new AppError('روش ارسال را انتخاب کنید', 422, { field: 'shippingMethod', errorCode: 'MISSING_REQUIRED_FIELDS' });
   }
   const chosenShippingMethod = await ShippingMethod.findOne({ _id: requestedShippingMethod, active: true });
-  if (!chosenShippingMethod) throw new AppError('روش ارسال انتخاب‌شده در دسترس نیست؛ روش دیگری انتخاب کنید', 422);
-  const calc = await calculateCart(cart.items, req.body.discountCode || cart.couponCode, { userId: req.session.user.id, shippingMethodId: chosenShippingMethod._id, freeShippingMinimum: Number(freeShippingSetting?.value ?? 1500000) });
+  if (!chosenShippingMethod) {
+    throw new AppError('روش ارسال انتخاب‌شده در دسترس نیست؛ روش دیگری انتخاب کنید', 422, { field: 'shippingMethod', errorCode: 'MISSING_REQUIRED_FIELDS' });
+  }
+  if (body.termsAccepted === false || body.termsAccepted === 'false') {
+    throw new AppError('لطفاً ابتدا شرایط و قوانین را بپذیرید', 422, { errorCode: 'TERMS_NOT_ACCEPTED' });
+  }
+  const explicitDiscountCode = String(body.discountCode || '').trim();
+  const calc = await calculateCart(cart.items, explicitDiscountCode || cart.couponCode, {
+    userId: req.session.user.id,
+    shippingMethodId: chosenShippingMethod._id,
+    boxSelections: body.boxSelections,
+    requireExplicitBox: true,
+    strictCoupon: Boolean(explicitDiscountCode),
+    freeShippingMinimum: Number(freeShippingSetting?.value ?? 1500000)
+  });
   const wallet = await Wallet.findOne({ user: req.session.user.id }) || await Wallet.create({ user: req.session.user.id });
-  const method = String(req.body.paymentMethod || 'zarinpal');
-  if (!['zarinpal', 'wallet', 'mixed'].includes(method)) throw new AppError('روش پرداخت معتبر نیست', 422);
-  if (method === 'wallet' && !env.walletEnabled) throw new AppError('پرداخت با کیف پول فعال نیست', 503);
-  if (method === 'mixed' && (!env.walletEnabled || !env.mixedPaymentEnabled)) throw new AppError('پرداخت ترکیبی فعال نیست', 503);
+  const method = String(body.paymentMethod || 'zarinpal');
+  if (!['zarinpal', 'wallet', 'mixed'].includes(method)) {
+    throw new AppError('روش پرداخت معتبر نیست', 422, { field: 'paymentMethod', errorCode: 'MISSING_REQUIRED_FIELDS' });
+  }
+  if (method === 'wallet' && !env.walletEnabled) throw new AppError('پرداخت با کیف پول فعال نیست', 503, { errorCode: 'PAYMENT_GATEWAY_ERROR', hasAlternativeGateway: true });
+  if (method === 'mixed' && (!env.walletEnabled || !env.mixedPaymentEnabled)) throw new AppError('پرداخت ترکیبی فعال نیست', 503, { errorCode: 'PAYMENT_GATEWAY_ERROR', hasAlternativeGateway: true });
   const useWallet = ['wallet', 'mixed'].includes(method);
   const walletUsed = useWallet ? Math.min(wallet.balance, calc.finalAmount) : 0;
   const gatewayAmount = calc.finalAmount - walletUsed;
-  if (method === 'wallet' && gatewayAmount > 0) throw new AppError('موجودی کیف پول کافی نیست', 400);
+  if (method === 'wallet' && gatewayAmount > 0) throw new AppError('موجودی کیف پول کافی نیست', 400, { errorCode: 'INSUFFICIENT_WALLET' });
   const riskEvaluation = await assessOrderRisk({
     Order,
     Payment,
@@ -2874,7 +3152,7 @@ router.post('/checkout', requireAuth, checkoutLimiter, paymentLimiter, asyncHand
     }
     throw error;
   } finally {
-    checkoutSession?.endSession();
+    await checkoutSession?.endSession().catch(() => {});
   }
 
   // The order exists, so the address it was placed with is worth keeping.
@@ -2916,6 +3194,9 @@ router.post('/checkout', requireAuth, checkoutLimiter, paymentLimiter, asyncHand
       payment: payment._id, status: 'failed', event: 'request.failed',
       response: { message: String(error?.message || '').slice(0, 300), statusCode: error?.statusCode || 500, gateway: gateway || null }
     }).catch(() => {});
+    if (error && error.errorCode === 'PAYMENT_GATEWAY_ERROR' && typeof error.hasAlternativeGateway === 'boolean') {
+      error.hasAlternativeGateway = Boolean(env.walletEnabled && method === 'zarinpal' && wallet.balance >= calc.finalAmount);
+    }
     throw error;
   }
   realtime.publishLiveEvent('order:update', { userId: req.session.user.id });
@@ -2983,7 +3264,7 @@ async function verifyAndFinalizePayment(knownPayment, source = 'callback') {
       $set: { status: 'verifying', verificationStartedAt: new Date(), verificationAttemptId: attemptId, lastVerificationAt: new Date() },
       $inc: { verificationAttempts: 1 }
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!claimed) {
     const current = await Payment.findById(knownPayment._id);
@@ -3070,7 +3351,7 @@ async function verifyAndFinalizePayment(knownPayment, source = 'callback') {
       const finalizedPayment = await Payment.findOneAndUpdate(
         { _id: lockedPayment._id, status: 'verifying', verificationAttemptId: attemptId },
         { $set: { status: 'success', refId, cardPan: verify.data.card_pan, cardHash: verify.data.card_hash, gatewayResponse: verify, verifiedAt: new Date(), paidAt: new Date() }, $unset: { verificationAttemptId: '', verificationStartedAt: '' } },
-        sessionOptions(session, { new: true })
+        sessionOptions(session, { returnDocument: 'after' })
       );
       if (!finalizedPayment) throw new AppError('نهایی‌سازی پرداخت هم‌زمان انجام نشد', 409);
       await PaymentLog.create([{ payment: finalizedPayment._id, authority: claimed.authority, status: 'success', event: verifyCode === 101 ? 'verify.reconciled' : 'verify.success', response: { ...verify, source } }], sessionOptions(session));
@@ -3098,7 +3379,7 @@ async function acquireReservationSweepLease() {
     const lock = await JobLock.findOneAndUpdate(
       { key: 'checkout-reservation-sweep', $or: [{ lockUntil: { $lte: now } }, { owner: reservationWorkerId }] },
       { $set: { owner: reservationWorkerId, lockUntil: new Date(Date.now() + 2 * 60 * 1000) } },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
     return lock?.owner === reservationWorkerId;
   } catch (error) {
@@ -3228,7 +3509,7 @@ router.get('/payment/callback', paymentCallbackLimiter, asyncHandler(async (req,
   // money was already taken. 'settled', 'in_progress' and 'unknown' all leave
   // the payment pending for the reconciler.
   if (callbackStatus === 'NOK' && result.status === 'not_verified' && result.inquiryOutcome === 'dead') {
-    const cancelled = await Payment.findOneAndUpdate({ _id: knownPayment._id, status: 'pending' }, { $set: { status: 'cancelled' } }, { new: true });
+    const cancelled = await Payment.findOneAndUpdate({ _id: knownPayment._id, status: 'pending' }, { $set: { status: 'cancelled' } }, { returnDocument: 'after' });
     if (cancelled?.order) await releaseWalletReservation(cancelled.order, 'gateway_cancelled');
     if (cancelled) await PaymentLog.create({ payment: cancelled._id, authority, status: 'cancelled', event: 'callback.cancelled-after-provider-check', response: { inquiry: result.inquiry, verifyCode: result.verifyCode } });
     return res.redirect(paymentReturnUrl(knownPayment, 'cancelled'));
@@ -3597,7 +3878,7 @@ router.post('/status/:code/qr_access/advance', qrStatusLimiter, requireAuth, req
       // the order, and by what means, is in the admin log instead.
       $push: { timeline: { status: next, note: 'وضعیت سفارش به‌روزرسانی شد' } }
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!updated) return res.json({ advanced: false, message: 'وضعیت این سفارش هم‌زمان تغییر کرد؛ صفحه را تازه کنید' });
 
@@ -3645,7 +3926,9 @@ router.all('/payment/callback-legacy-disabled', (req, res) => res.status(410).en
 
 router.get('/orders/:id/invoice', requireAuth, asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('فاکتور سفارش یافت نشد', 404);
-  const order = await Order.findOne({ _id: req.params.id, user: req.session.user.id, paymentStatus: 'success' }).populate('user', 'fullName mobile email');
+  const order = await Order.findOne({ _id: req.params.id, user: req.session.user.id, paymentStatus: 'success' })
+    .select('-adminNotes -risk -attribution')
+    .populate('user', 'fullName mobile email');
   if (!order) throw new AppError('فاکتور سفارش یافت نشد', 404);
   // The page on the site and the sheet that comes out of the printer are the
   // same markup from the same renderer, so they cannot drift apart.
@@ -3747,12 +4030,16 @@ router.post('/orders/:id/reorder', requireAuth, asyncHandler(async (req, res) =>
    were written and never read by anything. The fields stay on the schema so the
    answers already given remain readable; nothing collects them any more. */
 router.get('/admin/orders/:id/invoice', requireAuth, requireRole('admin', 'product_manager'), asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('فاکتور سفارش یافت نشد', 404);
   const order = await Order.findOne({ _id: req.params.id, paymentStatus: 'success' }).populate('user', 'fullName mobile email');
   if (!order) throw new AppError('فاکتور سفارش یافت نشد', 404);
   res.json({ invoice: order });
 }));
 router.get('/orders/track/:trackingCode', requireAuth, asyncHandler(async (req, res) => {
-  const order = await Order.findOne({ user: req.session.user.id, trackingCode: req.params.trackingCode });
+  const code = String(req.params.trackingCode || '').trim();
+  if (!code || code.length > 80) throw new AppError('کد پیگیری معتبر نیست', 422);
+  const order = await Order.findOne({ user: req.session.user.id, trackingCode: code })
+    .select('-adminNotes -risk -attribution');
   if (!order) throw new AppError('سفارشی با این کد پیگیری یافت نشد', 404);
   res.json(order);
 }));
@@ -3777,7 +4064,7 @@ router.post('/orders/:id/cancel', requireAuth, asyncHandler(async (req, res) => 
     payment = await Payment.findOneAndUpdate(
       { _id: payment._id, status: 'pending' },
       { $set: { status: 'cancelled' } },
-      { new: true }
+      { returnDocument: 'after' }
     );
   } else if (order.gatewayAmount > 0) {
     throw new AppError('پرداخت سفارش در حال بررسی است؛ چند لحظه بعد دوباره وضعیت را ببینید', 409);
@@ -3819,7 +4106,7 @@ router.post('/orders/:id/confirm-delivery', requireAuth, writeLimiter, asyncHand
       $currentDate: { deliveredAt: true },
       $push: { timeline: { status: 'delivered', note: 'دریافت مرسوله توسط مشتری تأیید شد' } }
     },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
   if (!order) {
     // Deliberately the same answer whether the order belongs to someone else,
@@ -3841,6 +4128,7 @@ router.post('/orders/:id/confirm-delivery', requireAuth, writeLimiter, asyncHand
 }));
 
 router.post('/returns', requireAuth, asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.body.order)) throw new AppError('شناسه سفارش معتبر نیست', 422);
   const order = await Order.findOne({ _id: req.body.order, user: req.session.user.id, status: { $in: ['delivered', 'shipped'] } });
   if (!order) throw new AppError('امکان ثبت درخواست مرجوعی برای این سفارش وجود ندارد', 400);
   const requestedItems = sanitizeObject(req.body.items || []);
@@ -3977,8 +4265,24 @@ router.patch('/account/password', requireAuth, authLimiter, [
   user.resetPasswordExpiresAt = undefined;
   user.resetPasswordAttempts = 0;
   user.resetPasswordSentAt = undefined;
-  user.activeSessions = (user.activeSessions || []).filter((entry) => entry.sessionId === req.sessionID);
+  // Rotate session ID on password change and revoke all other device sessions
+  const currentSessionUser = { ...req.session.user };
+  const hadMfaVerifiedAt = req.session.mfaVerifiedAt;
+  const rememberMe = Boolean(req.session.cookie?.maxAge);
+  const deviceKey = ensureDeviceKey(req, res);
+  const deviceHash = computeDeviceHash(req, deviceKey);
+  await regenerateSession(req);
+  setSessionPersistence(req, rememberMe);
+  req.session.user = currentSessionUser;
+  req.session.deviceHash = deviceHash;
+  if (hadMfaVerifiedAt) req.session.mfaVerifiedAt = hadMfaVerifiedAt;
+  user.activeSessions = [{ sessionId: req.sessionID, deviceHash, ip: req.ip, userAgent: req.get('user-agent'), lastSeenAt: new Date() }];
   await user.save();
+  await saveSession(req);
+  if (['admin', 'product_manager'].includes(currentSessionUser.role)) {
+    issueAdminToken(res, { sessionId: req.sessionID, userId: String(user._id), deviceHash });
+  }
+  if (typeof req.csrfToken === 'function') issueCsrfCookie(res, req.csrfToken());
   res.json({ message: 'رمز عبور با موفقیت تغییر کرد' });
 }));
 
@@ -4204,6 +4508,18 @@ router.patch('/account/settings', requireAuth, asyncHandler(async (req, res) => 
   if (newsletterEnabled && !newsletterEmail && !effectiveNewsletterMobile && contactDecisions.newsletterMobile.action !== 'verify') {
     throw new AppError('برای اطلاعیه‌ها ایمیل یا موبایل وارد کنید', 422);
   }
+  const settingsProvinceInput = String(checkout.province || '').trim();
+  const settingsCityInput = String(checkout.city || '').trim();
+  let normalizedCheckoutProvince = '';
+  let normalizedCheckoutCity = '';
+  if (settingsProvinceInput || settingsCityInput) {
+    const settingsLocation = iranLocations.validateProvinceCity(settingsProvinceInput, settingsCityInput, { required: true });
+    if (!settingsLocation.valid) {
+      throw new AppError(settingsLocation.error, 422, { field: settingsLocation.field === 'province' ? 'checkoutProvince' : 'checkoutCity' });
+    }
+    normalizedCheckoutProvince = settingsLocation.province;
+    normalizedCheckoutCity = settingsLocation.city;
+  }
   const update = {
     fullName,
     fullNameKey,
@@ -4213,8 +4529,8 @@ router.patch('/account/settings', requireAuth, asyncHandler(async (req, res) => 
     'preferences.checkout': {
       receiverName: String(checkout.receiverName || fullName).trim().slice(0, 120),
       mobile: contactDecisions.checkoutMobile.value,
-      province: String(checkout.province || '').trim().slice(0, 100),
-      city: String(checkout.city || '').trim().slice(0, 100),
+      province: normalizedCheckoutProvince,
+      city: normalizedCheckoutCity,
       postalCode: String(checkout.postalCode || '').trim().slice(0, 20),
       line: String(checkout.line || '').trim().slice(0, 500)
     }
@@ -4254,7 +4570,7 @@ router.patch('/account/settings', requireAuth, asyncHandler(async (req, res) => 
   const user = await User.findByIdAndUpdate(
     req.session.user.id,
     contactUpdate,
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   ).select('fullName email mobile role preferences');
   if (!user) throw new AppError('حساب کاربری پیدا نشد', 404);
   if (newsletterEnabled) {
@@ -4365,7 +4681,7 @@ router.post('/push/subscriptions', requireAuth, writeLimiter, asyncHandler(async
         lastUsedAt: new Date()
       }
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
   res.json({ message: 'اعلان‌های این دستگاه فعال شد' });
 }));
@@ -4407,7 +4723,7 @@ router.post('/panel/unread/:section/seen', requireAuth, writeLimiter, asyncHandl
   await PanelSectionView.findOneAndUpdate(
     { user: req.session.user.id, panel, section },
     { $set: { viewedAt: new Date() } },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
   res.json({ panel, section, recorded: true });
 }));
@@ -4422,10 +4738,12 @@ router.get('/panel', requireAuth, asyncHandler(async (req, res) => {
       mfaEnabled: Boolean(req.session.user.mfaEnabled),
       mfaRecommended: req.session.user.role === 'product_manager' && !req.session.user.mfaEnabled
     },
-    // Orders the archive sweep has retired are left out of the customer's list.
-    // The documents are untouched and still reach the admin panel, analytics and
-    // the exports; see src/services/orderArchive.js.
-    orders: await Order.find({ user: req.session.user.id, archivedAt: { $exists: false } }).sort('-createdAt'),
+    // Soft-hide expired/old orders from the customer's list (7 days for cancelled/
+    // completed/unpaid, 30 days for all other orders) without ever deleting DB records.
+    orders: filterVisibleUserOrders(
+      await Order.find({ user: req.session.user.id, deletedAt: { $exists: false } }).sort('-createdAt'),
+      Date.now()
+    ),
     wallet: await Wallet.findOne({ user: req.session.user.id }),
     // The top-up form renders its own min/max, so it reads them from here
     // rather than repeating numbers the server may not agree with.
@@ -4456,6 +4774,10 @@ router.post('/addresses', requireAuth, asyncHandler(async (req, res) => {
     line: String(input.line || '').slice(0, 500),
     isDefault: input.isDefault === true
   };
+  const addressLocation = iranLocations.validateProvinceCity(address.province, address.city, { required: true });
+  if (!addressLocation.valid) throw new AppError(addressLocation.error, 422, { field: addressLocation.field || 'city' });
+  address.province = addressLocation.province;
+  address.city = addressLocation.city;
   if (address.receiverName.length < 2 || !/^09\d{9}$/.test(address.mobile) || address.city.length < 2 || address.line.length < 5) throw new AppError('اطلاعات آدرس معتبر و کامل نیست', 422);
   if (address.postalCode && !/^\d{10}$/.test(address.postalCode)) throw new AppError('کد پستی باید ۱۰ رقم باشد', 422);
   const count = await Address.countDocuments({ user: req.session.user.id });
@@ -4465,12 +4787,24 @@ router.post('/addresses', requireAuth, asyncHandler(async (req, res) => {
 }));
 router.post('/tickets', requireAuth, asyncHandler(async (req, res) => {
   const payload = sanitizeObject(req.body);
-  const ticket = await SupportTicket.create({ ...payload, user: req.session.user.id });
+  const subject = String(payload.subject || '').trim().slice(0, 180);
+  const message = String(payload.message || '').trim().slice(0, 4000);
+  const allowedCategories = new Set(['general', 'order', 'payment', 'shipping', 'product', 'technical']);
+  const category = allowedCategories.has(String(payload.category || '').trim()) ? String(payload.category).trim() : 'general';
+  if (!subject || !message) throw new AppError('موضوع و متن تیکت را وارد کنید', 422);
+  const ticket = await SupportTicket.create({
+    subject,
+    message,
+    category,
+    user: req.session.user.id,
+    status: 'open'
+  });
   await Notification.create({ audience: 'admin', category: 'tickets', title: 'تیکت جدید', message: `تیکت ${ticket.subject} ثبت شد`, actionUrl: `${env.adminPanelPath}#tickets`, resourceType: 'ticket', resourceId: String(ticket._id) });
   realtime.publishLiveEvent('ticket:update', { ticketId: String(ticket._id), userId: req.session.user.id });
   res.status(201).json({ message: 'تیکت پشتیبانی ثبت شد', ticket });
 }));
 router.post('/tickets/:id/replies', requireAuth, attachmentUpload.array('attachments', 3), validateUploadedFiles, asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('تیکت معتبر نیست', 422);
   const payload = sanitizeObject(req.body);
   const replyMessage = String(payload.message || '').trim();
   if (!replyMessage && !req.files?.length) throw new AppError('متن پیام یا یک فایل پیوست را ارسال کنید', 422);
@@ -4479,7 +4813,7 @@ router.post('/tickets/:id/replies', requireAuth, attachmentUpload.array('attachm
   const ticket = await SupportTicket.findOneAndUpdate(
     { _id: req.params.id, user: req.session.user.id, status: { $ne: 'closed' } },
     { $push: { replies: { message: replyMessage, by: req.session.user.id, role: 'user', attachments } }, $set: { status: 'open' } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!ticket) throw new AppError('تیکت قابل پاسخ نیست', 404);
   await Notification.create({ audience: 'admin', category: 'tickets', title: 'پاسخ جدید تیکت', message: `کاربر در تیکت ${ticket.subject} پیام جدیدی فرستاد`, actionUrl: `${env.adminPanelPath}#tickets`, resourceType: 'ticket', resourceId: String(ticket._id) });
@@ -4503,6 +4837,7 @@ router.get('/me/product-state', requireAuth, asyncHandler(async (req, res) => {
 }));
 
 router.post('/wishlist/:product', requireAuth, asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.product)) throw new AppError('محصول یافت نشد', 404);
   const product = await Product.findOne({ _id: req.params.product, status: 'active', deletedAt: { $exists: false } }).select('_id title');
   if (!product) throw new AppError('محصول یافت نشد', 404);
   const user = await User.findById(req.session.user.id).select('wishlist');
@@ -4512,6 +4847,155 @@ router.post('/wishlist/:product', requireAuth, asyncHandler(async (req, res) => 
 }));
 
 router.use('/admin', requireAuth, requireRole('admin', 'product_manager'), adminLimiter);
+router.get('/admin/security/bans', requireRole('admin'), asyncHandler(async (req, res) => {
+  const items = await listActiveBans();
+  res.json({ items });
+}));
+router.delete('/admin/security/bans/:id', requireRole('admin'), audit('security.unban', 'SecurityBan'), asyncHandler(async (req, res) => {
+  const result = await clearBan({ id: req.params.id, adminId: req.session.user.id, resetStrikes: Boolean(req.body?.resetStrikes) });
+  realtime.publishLiveEvent('content:update', { resource: 'users' });
+  realtime.publishLiveEvent('content:update', { resource: 'tickets' });
+  res.json({ message: 'محدودیت دستگاه با موفقیت رفع شد', ...result });
+}));
+router.post('/admin/security/bans/clear', requireRole('admin'), audit('security.unban_all', 'SecurityBan'), asyncHandler(async (req, res) => {
+  const result = await clearBan({ all: true, adminId: req.session.user.id, resetStrikes: Boolean(req.body?.resetStrikes) });
+  realtime.publishLiveEvent('content:update', { resource: 'users' });
+  realtime.publishLiveEvent('content:update', { resource: 'tickets' });
+  res.json({ message: 'تمام محدودیت‌های فعال دستگاه‌ها پاک شد', ...result });
+}));
+router.get('/admin/device-bans/:banKey', requireRole('admin'), asyncHandler(async (req, res) => {
+  const ban = await getDeviceBanByKey(req.params.banKey);
+  if (!ban) throw new AppError('رکورد بن دستگاه پیدا نشد', 404);
+  res.json({
+    ban: {
+      id: ban._id ? String(ban._id) : ban.id,
+      banKey: ban.banKey,
+      status: ban.status,
+      source: ban.source || 'system',
+      strikeNumber: Number(ban.strikeNumber || 1),
+      isPermanent: Boolean(ban.isPermanent),
+      expiresAt: ban.expiresAt || null,
+      reason: ban.reason,
+      reasonLabel: formatBanReasonFa(ban.reason),
+      riskScore: Number(ban.riskScore || 0),
+      ipHashPrefix: String(ban.ipHash || '').slice(0, 14),
+      deviceHashPrefix: String(ban.deviceHash || '').slice(0, 14),
+      userId: ban.userId?._id ? String(ban.userId._id) : (ban.userId ? String(ban.userId) : null),
+      userSnapshot: ban.userSnapshot || (ban.userId && typeof ban.userId === 'object' ? {
+        fullName: ban.userId.fullName,
+        username: ban.userId.username,
+        mobile: ban.userId.mobile,
+        email: ban.userId.email
+      } : null),
+      forensics: ban.forensics || null,
+      createdAt: ban.createdAt,
+      liftedAt: ban.liftedAt || null,
+      liftedReason: ban.liftedReason || ''
+    }
+  });
+}));
+router.post('/admin/device-bans/:banKey/unban', requireRole('admin'), audit('security.device_unban', 'SecurityBan'), asyncHandler(async (req, res) => {
+  const lifted = await unbanDeviceByKey({
+    banKey: req.params.banKey,
+    adminId: req.session.user.id,
+    resetStrikes: Boolean(req.body?.resetStrikes)
+  });
+  if (!lifted) throw new AppError('رکورد بن دستگاه پیدا نشد', 404);
+  realtime.publishLiveEvent('content:update', { resource: 'users' });
+  realtime.publishLiveEvent('content:update', { resource: 'tickets' });
+  res.json({
+    message: 'محدودیت این دستگاه با موفقیت برداشته شد و وضعیت به حالت عادی بازگشت.',
+    ban: {
+      banKey: lifted.banKey,
+      status: lifted.status,
+      liftedAt: lifted.liftedAt
+    }
+  });
+}));
+router.post('/admin/users/:id/hardware-ban', requireRole('admin'), audit('user.hardware_ban', 'User'), asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('کاربر پیدا نشد', 404);
+  if (String(req.params.id) === String(req.session.user.id)) {
+    throw new AppError('امکان بن سخت‌افزاری حساب خودتان وجود ندارد', 400);
+  }
+  const user = await User.findOne({ _id: req.params.id, deletedAt: { $exists: false } })
+    .select('fullName username mobile email role status banCount activeSessions lastKnownDeviceHashes hardwareBanActive');
+  if (!user) throw new AppError('کاربر پیدا نشد', 404);
+  if (user.role === 'admin') {
+    throw new AppError('امکان اعمال بن سخت‌افزاری روی حساب مدیر وجود ندارد', 403);
+  }
+  const reason = String(sanitizeObject(req.body || {}).reason || 'admin_manual_hardware_ban').trim().slice(0, 180) || 'admin_manual_hardware_ban';
+  const ban = await adminHardwareBanUser({ user, adminId: req.session.user.id, reason });
+  realtime.publishLiveEvent('content:update', { resource: 'users' });
+  realtime.publishLiveEvent('content:update', { resource: 'tickets' });
+  res.json({
+    message: ban.isPermanent
+      ? `بن سخت‌افزاری دائمی (نوبت ${ban.strikeNumber.toLocaleString('fa-IR')}) برای کاربر اعمال شد و نشست‌های فعال لغو شدند.`
+      : `بن سخت‌افزاری ۲۴ ساعته (نوبت ${ban.strikeNumber.toLocaleString('fa-IR')} از ۳) برای کاربر اعمال شد.`,
+    ban: {
+      banKey: ban.banKey,
+      strikeNumber: ban.strikeNumber,
+      isPermanent: ban.isPermanent,
+      expiresAt: ban.expiresAt
+    }
+  });
+}));
+router.post('/admin/users/:id/hardware-unban', requireRole('admin'), audit('user.hardware_unban', 'User'), asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('کاربر پیدا نشد', 404);
+  const user = await User.findOne({ _id: req.params.id, deletedAt: { $exists: false } }).select('_id fullName');
+  if (!user) throw new AppError('کاربر پیدا نشد', 404);
+  const resetStrikes = Boolean(req.body?.resetStrikes);
+  const result = resetStrikes
+    ? await resetUserDeviceBans({ userId: user._id, adminId: req.session.user.id })
+    : await adminHardwareUnbanUser({
+      userId: user._id,
+      adminId: req.session.user.id,
+      resetStrikes: false
+    });
+  realtime.publishLiveEvent('content:update', { resource: 'users' });
+  realtime.publishLiveEvent('content:update', { resource: 'tickets' });
+  res.json({
+    message: resetStrikes
+      ? 'بن سخت‌افزاری رفع شد، حساب به حالت عادی بازگشت و شمارنده سابقه بن صفر شد.'
+      : 'بن سخت‌افزاری رفع شد و حساب کاربر به حالت عادی (فعال) بازگشت.',
+    ...result
+  });
+}));
+router.post('/admin/users/:id/reset-device-bans', requireRole('admin'), audit('user.reset_device_bans', 'User'), asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('کاربر پیدا نشد', 404);
+  const user = await User.findOne({ _id: req.params.id, deletedAt: { $exists: false } })
+    .select('_id fullName username email mobile role status banCount hardwareBanActive lastKnownDeviceHashes activeSessions');
+  if (!user) throw new AppError('کاربر پیدا نشد', 404);
+  const reason = String(sanitizeObject(req.body || {}).reason || 'صفر کردن دیوایس بن‌ها و سابقه توسط مدیر').trim().slice(0, 180);
+  const resetResult = await resetUserDeviceBans({
+    userId: user._id,
+    adminId: req.session.user.id,
+    reason
+  });
+  const refreshedUser = await User.findById(user._id).select('-passwordHash -resetPasswordTokenHash -twoFactor.secret -twoFactor.pendingSecret -twoFactor.recoveryCodes');
+  const summaryMap = refreshedUser ? await resolveBanSummaryForUsers([refreshedUser]) : new Map();
+  const summary = refreshedUser ? summaryMap.get(String(refreshedUser._id)) : null;
+  const safeUser = refreshedUser?.toObject ? (() => {
+    const obj = refreshedUser.toObject();
+    obj.activeSessions = (obj.activeSessions || []).map(({ _id, lastSeenAt, createdAt }) => ({ _id, lastSeenAt, createdAt }));
+    delete obj.lastKnownDeviceHashes;
+    return {
+      ...obj,
+      status: summary?.effectiveStatus || obj.status,
+      banCount: Number(summary?.banCount ?? 0),
+      hardwareBanActive: Boolean(summary?.hardwareBanActive),
+      hardwareBanPermanent: Boolean(summary?.hardwareBanPermanent),
+      hardwareBanUntil: summary?.hardwareBanUntil || null,
+      activeDeviceBanKey: summary?.activeDeviceBanKey || ''
+    };
+  })() : null;
+  realtime.publishLiveEvent('content:update', { resource: 'users' });
+  realtime.publishLiveEvent('content:update', { resource: 'tickets' });
+  res.json({
+    message: 'سابقه دیوایس بن کاربر صفر شد، تمام بن‌های فعال دستگاه برداشته شد و وضعیت حساب به حالت فعال بازگشت.',
+    user: safeUser,
+    banSummary: resetResult
+  });
+}));
 router.post('/admin/upload', imageUpload.array('images', 6), validateUploadedFiles, audit('upload.images', 'Upload'), asyncHandler(async (req, res) => {
   if (!req.files?.length) throw new AppError('تصویری برای ذخیره انتخاب نشده است', 422);
   const assets = await StoredAsset.insertMany(req.files.map((file) => ({
@@ -4557,8 +5041,9 @@ router.post('/admin/discounts', requireRole('admin'), discountValidation, audit(
 }));
 
 router.put('/admin/discounts/:id', requireRole('admin'), discountValidation, audit('update.discounts', 'DiscountCode'), asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('کد تخفیف یافت نشد', 404);
   ensureValid(req);
-  const item = await DiscountCode.findByIdAndUpdate(req.params.id, discountPayload(req.body), { new: true, runValidators: true });
+  const item = await DiscountCode.findByIdAndUpdate(req.params.id, discountPayload(req.body), { returnDocument: 'after', runValidators: true });
   if (!item) throw new AppError('کد تخفیف یافت نشد', 404);
   realtime.publishLiveEvent('content:update', { resource: 'discounts' });
   res.json({ message: 'کد تخفیف به‌روزرسانی شد', item });
@@ -4629,7 +5114,6 @@ async function buildAdminStats() {
           activeProducts: { $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] } },
           draftProducts: { $sum: { $cond: [{ $eq: ['$status', 'draft'] }, 1, 0] } },
           outOfStockProducts: { $sum: { $cond: [{ $lte: [{ $ifNull: ['$stock', 0] }, 0] }, 1, 0] } },
-          featuredProducts: { $sum: { $cond: ['$featured', 1, 0] } },
           variantCount: { $sum: { $size: { $ifNull: ['$variants', []] } } },
           averagePrice: { $avg: '$price' }
         }
@@ -4698,7 +5182,6 @@ async function buildAdminStats() {
     activeProducts: Number(inventory.activeProducts || 0),
     draftProducts: Number(inventory.draftProducts || 0),
     outOfStockProducts: Number(inventory.outOfStockProducts || 0),
-    featuredProducts: Number(inventory.featuredProducts || 0),
     variantCount: Number(inventory.variantCount || 0),
     averageProductPrice: Math.round(Number(inventory.averagePrice || 0)),
     lowStockThreshold, lowStockProducts, lowStock, recentOrders, recentUsers, recentTickets, popularSearches, zeroResultSearches,
@@ -4897,7 +5380,7 @@ router.get(['/admin/exports/products.csv', '/admin/exports/products.xls'], requi
     ['title', 'عنوان'], ['slug', 'نامک'], ['sku', 'SKU اصلی'], ['productCode', 'کد محصول'],
     ['shortDescription', 'توضیح کوتاه'], ['description', 'توضیحات کامل'],
     ['price', 'قیمت اصلی'], ['discountPrice', 'قیمت تخفیف‌خورده'], ['stock', 'موجودی کل'],
-    ['status', 'وضعیت'], ['featured', 'محصول پیشنهادی'], ['soldCount', 'تعداد فروش'],
+    ['status', 'وضعیت'], ['soldCount', 'تعداد فروش'],
     ['viewCount', 'تعداد بازدید'], ['ratingAverage', 'میانگین امتیاز'], ['ratingCount', 'تعداد امتیاز'],
     ['categoryTitles', 'دسته‌بندی‌ها'], ['categorySlugs', 'نامک دسته‌بندی‌ها'],
     ['category', 'دسته‌بندی اصلی کامل'], ['categories', 'همه دسته‌بندی‌ها'],
@@ -4970,7 +5453,7 @@ router.patch('/admin/orders/:id/status', requireRole('admin', 'product_manager')
   // clock -- `abandonedAt` is deliberately not set, which is what keeps it out
   // of the much faster sweep for checkouts nobody ever paid for.
   const marksCanceled = req.body.status === 'canceled' && !currentOrder.canceledAt;
-  let order = await Order.findOneAndUpdate({ _id: req.params.id, status: currentOrder.status }, { ...(burnsLabel || marksDelivered || marksCanceled ? { $currentDate: { ...(burnsLabel ? { qrBurnedAt: true } : {}), ...(marksDelivered ? { deliveredAt: true } : {}), ...(marksCanceled ? { canceledAt: true } : {}) } } : {}), $set: { status: req.body.status, statusLabel: String(label || '').slice(0, 160), shippingMethodTitle: String(sanitizeObject(req.body).shippingMethodTitle || currentOrder.shippingMethodTitle || '').slice(0, 160), trackingCode, trackingUrl }, $push: { timeline: { status: req.body.status, note: String(sanitizeObject(req.body).note || 'وضعیت سفارش به‌روزرسانی شد').slice(0, 500) } } }, { new: true, runValidators: true });
+  let order = await Order.findOneAndUpdate({ _id: req.params.id, status: currentOrder.status }, { ...(burnsLabel || marksDelivered || marksCanceled ? { $currentDate: { ...(burnsLabel ? { qrBurnedAt: true } : {}), ...(marksDelivered ? { deliveredAt: true } : {}), ...(marksCanceled ? { canceledAt: true } : {}) } } : {}), $set: { status: req.body.status, statusLabel: String(label || '').slice(0, 160), shippingMethodTitle: String(sanitizeObject(req.body).shippingMethodTitle || currentOrder.shippingMethodTitle || '').slice(0, 160), trackingCode, trackingUrl }, $push: { timeline: { status: req.body.status, note: String(sanitizeObject(req.body).note || 'وضعیت سفارش به‌روزرسانی شد').slice(0, 500) } } }, { returnDocument: 'after', runValidators: true });
   if (!order) throw new AppError('وضعیت سفارش هم‌زمان تغییر کرده است؛ صفحه را تازه کنید', 409);
   if (req.body.status === 'canceled' && currentOrder.paymentStatus === 'pending') {
     await Payment.updateOne({ order: order._id, status: 'pending' }, { $set: { status: 'cancelled' } });
@@ -5026,7 +5509,7 @@ router.post('/admin/orders/:id/refund-restock', requireRole('admin'), audit('ord
           adminNotes: { note: note.slice(0, 500), by: req.session.user.id }
         }
       },
-      { new: true }
+      { returnDocument: 'after' }
     ), session);
     if (!claimed) {
       const existing = await sessionQuery(Order.findById(req.params.id), session);
@@ -5132,7 +5615,7 @@ router.patch('/admin/orders/:id/risk-review', requireRole('admin'), audit('order
         'risk.reviewNote': note
       }
     },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
   if (!order) throw new AppError('سفارش مشکوک برای بررسی پیدا نشد', 404);
   await Notification.create({
@@ -5583,7 +6066,7 @@ async function sendProductChangeNotifications(before, after, changedBy) {
         category: 'products',
         title: 'قیمت یکی از علاقه‌مندی‌ها کم شد',
         message: `${after.title} از ${oldPrice.toLocaleString('fa-IR')} به ${newPrice.toLocaleString('fa-IR')} تومان رسیده است`,
-        actionUrl: `/product?slug=${encodeURIComponent(after.slug)}`,
+        actionUrl: `/product/${encodeURIComponent(after.slug)}`,
         resourceType: 'product',
         resourceId: String(after._id)
       })), { ordered: false });
@@ -5608,7 +6091,7 @@ async function sendProductChangeNotifications(before, after, changedBy) {
       category: 'inventory',
       title: 'محصول دوباره موجود شد',
       message: `${after.title}${volume ? `، حجم ${volume}` : ''} دوباره موجود شده است`,
-      actionUrl: `/product?slug=${encodeURIComponent(after.slug)}`,
+      actionUrl: `/product/${encodeURIComponent(after.slug)}`,
       resourceType: 'product',
       resourceId: String(after._id)
     };
@@ -5780,14 +6263,19 @@ for (const [name, Model] of Object.entries(adminModels)) {
     if (name === 'tickets') query = query.populate('user', 'fullName mobile email activeSessions.lastSeenAt').populate('replies.by', 'fullName role activeSessions.lastSeenAt');
     const rows = await query;
     if (name === 'categories') return res.json(enrichCategories(rows));
+    if (name === 'tickets') {
+      const syncedTickets = await resolveBanStatusForTickets(rows);
+      return res.json(syncedTickets);
+    }
     if (name === 'users') {
       const userIds = rows.map((row) => row._id);
-      const [wallets, purchaseRows] = await Promise.all([
+      const [wallets, purchaseRows, banSummaryMap] = await Promise.all([
         Wallet.find({ user: { $in: userIds } }).select('user balance'),
         Order.aggregate([
           { $match: { user: { $in: userIds }, paymentStatus: 'success', status: { $nin: ['canceled', 'refunded'] }, deletedAt: { $exists: false } } },
           { $group: { _id: '$user', successfulOrders: { $sum: 1 }, totalSpent: { $sum: '$finalAmount' }, lastPurchaseAt: { $max: '$paidAt' } } }
-        ])
+        ]),
+        resolveBanSummaryForUsers(rows)
       ]);
       const walletMap = new Map(wallets.map((wallet) => [String(wallet.user), wallet.balance]));
       const purchaseMap = new Map(purchaseRows.map((entry) => [String(entry._id), entry]));
@@ -5798,6 +6286,14 @@ for (const [name, Model] of Object.entries(adminModels)) {
       return res.json(rows.map((row) => {
         const user = row.toObject();
         const purchase = purchaseMap.get(String(row._id)) || {};
+        const banSummary = banSummaryMap.get(String(row._id)) || {
+          banCount: Number(user.banCount || 0),
+          hardwareBanActive: false,
+          hardwareBanPermanent: false,
+          hardwareBanUntil: null,
+          activeDeviceBanKey: '',
+          effectiveStatus: user.status || 'active'
+        };
         const successfulOrders = Number(purchase.successfulOrders || 0);
         const totalSpent = Number(purchase.totalSpent || 0);
         const daysSincePurchase = purchase.lastPurchaseAt ? (Date.now() - new Date(purchase.lastPurchaseAt).getTime()) / 86400000 : null;
@@ -5808,8 +6304,15 @@ for (const [name, Model] of Object.entries(adminModels)) {
         else if (successfulOrders >= 3) customerSegment = 'loyal';
         else if (accountAgeDays <= 30) customerSegment = 'new';
         user.activeSessions = (user.activeSessions || []).map(({ _id, lastSeenAt, createdAt }) => ({ _id, lastSeenAt, createdAt }));
+        delete user.lastKnownDeviceHashes;
         return {
           ...user,
+          status: banSummary.effectiveStatus,
+          banCount: banSummary.banCount,
+          hardwareBanActive: banSummary.hardwareBanActive,
+          hardwareBanPermanent: banSummary.hardwareBanPermanent,
+          hardwareBanUntil: banSummary.hardwareBanUntil,
+          activeDeviceBanKey: banSummary.activeDeviceBanKey,
           walletBalance: walletMap.get(String(row._id)) || 0,
           customerSegment,
           successfulOrders,
@@ -5834,18 +6337,60 @@ for (const [name, Model] of Object.entries(adminModels)) {
     res.status(201).json({ message: 'با موفقیت ذخیره شد', item });
   }));
   router.put(`/admin/${name}/:id`, requireResourceAccess(name, 'update'), audit(`update.${name}`, name), asyncHandler(async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('مورد موردنظر پیدا نشد', 404);
     const payload = adminResourcePayload(name, req.body);
     let userBefore = null;
+    let shouldTriggerHardwareBan = false;
+    let shouldTriggerHardwareUnban = false;
     if (name === 'users') {
-      if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('کاربر پیدا نشد', 404);
-      userBefore = await User.findOne({ _id: req.params.id, deletedAt: { $exists: false } }).select('username');
+      userBefore = await User.findOne({ _id: req.params.id, deletedAt: { $exists: false } })
+        .select('role status fullName username email mobile banCount hardwareBanActive hardwareBanPermanent hardwareBanUntil activeSessions lastKnownDeviceHashes');
       if (!userBefore) throw new AppError('کاربر پیدا نشد', 404);
+      const isSelfEdit = String(req.params.id) === String(req.session.user.id);
+      const effectiveRoleAfter = payload.role || userBefore.role;
+      const isTargetAdmin = userBefore.role === 'admin' || effectiveRoleAfter === 'admin';
+      if (payload.status === 'hardware_banned') {
+        if (isSelfEdit) {
+          throw new AppError('امکان بن سخت‌افزاری حساب خودتان وجود ندارد', 403);
+        }
+        if (isTargetAdmin) {
+          throw new AppError('امکان اعمال بن سخت‌افزاری روی حساب مدیر وجود ندارد', 403);
+        }
+        shouldTriggerHardwareBan = !(userBefore.status === 'hardware_banned' && userBefore.hardwareBanActive);
+      } else if (isSelfEdit && ['blocked', 'inactive'].includes(payload.status)) {
+        throw new AppError('امکان مسدودسازی یا حذف حساب خودتان وجود ندارد', 403);
+      } else if (userBefore.role === 'admin' && ['blocked', 'inactive'].includes(payload.status)) {
+        throw new AppError('امکان مسدودسازی یا حذف حساب مدیر از این بخش وجود ندارد', 403);
+      }
+      if (
+        (userBefore.status === 'hardware_banned' || userBefore.hardwareBanActive)
+        && payload.status
+        && payload.status !== 'hardware_banned'
+        && payload.status !== 'inactive'
+      ) {
+        shouldTriggerHardwareUnban = true;
+      }
+
       await applyAdminUserIdentity(payload, req.params.id);
+      const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (rawPassword.length > 0) {
+        if (req.session?.user?.role !== 'admin') {
+          throw new AppError('فقط مدیر اصلی مجاز به تغییر رمز عبور کاربران است', 403);
+        }
+        const passwordError = passwordPolicyError(rawPassword, [
+          payload.username || userBefore.username,
+          payload.email || userBefore.email,
+          payload.mobile || userBefore.mobile
+        ]);
+        if (passwordError) throw new AppError(passwordError, 422, { field: 'password' });
+        payload.passwordHash = await bcrypt.hash(rawPassword, 12);
+      }
     }
     let productBefore = null;
     if (name === 'users' && payload.status === 'inactive') {
       await hardDeleteUser(req.params.id, req.session.user.id);
       realtime.publishLiveEvent('content:update', { resource: name });
+      realtime.publishLiveEvent('content:update', { resource: 'tickets' });
       return res.json({ message: 'حساب کاربر و داده‌های وابسته به‌طور کامل حذف شد', deleted: true });
     }
     if (name === 'products') {
@@ -5853,7 +6398,7 @@ for (const [name, Model] of Object.entries(adminModels)) {
       await prepareProductPayload(payload, productBefore);
     }
     if (name === 'campaigns') prepareCampaignPayload(payload);
-    if (name === 'users' && ['inactive', 'blocked'].includes(payload.status)) payload.activeSessions = [];
+    if (name === 'users' && ['inactive', 'blocked', 'hardware_banned'].includes(payload.status)) payload.activeSessions = [];
     if (name === 'orders') {
       if (payload.status === 'custom' && !payload.statusLabel) throw new AppError('برای وضعیت دیگر، متن وضعیت را وارد کنید', 422);
       if (payload.trackingUrl) {
@@ -5870,8 +6415,44 @@ for (const [name, Model] of Object.entries(adminModels)) {
     const updatePayload = name === 'users' && payload.status === 'active'
       ? { $set: payload, $unset: { deletedAt: '' } }
       : payload;
-    const item = await Model.findByIdAndUpdate(req.params.id, updatePayload, { new: true, runValidators: true });
+    let item = await Model.findByIdAndUpdate(req.params.id, updatePayload, { returnDocument: 'after', runValidators: true });
     if (!item) throw new AppError('مورد موردنظر پیدا نشد', 404);
+    let customSuccessMessage = 'با موفقیت به‌روزرسانی شد';
+    if (name === 'users' && shouldTriggerHardwareBan) {
+      const reason = String(sanitizeObject(req.body || {}).hardwareBanReason || 'admin_manual_hardware_ban').trim().slice(0, 180) || 'admin_manual_hardware_ban';
+      const ban = await adminHardwareBanUser({
+        user: {
+          _id: userBefore._id,
+          role: item.role,
+          fullName: item.fullName,
+          username: item.username,
+          mobile: item.mobile,
+          email: item.email,
+          banCount: userBefore.banCount,
+          activeSessions: userBefore.activeSessions,
+          lastKnownDeviceHashes: userBefore.lastKnownDeviceHashes
+        },
+        adminId: req.session.user.id,
+        reason
+      });
+      item = await User.findById(req.params.id) || item;
+      customSuccessMessage = ban.isPermanent
+        ? `وضعیت حساب به «بن سخت‌افزاری» تغییر یافت (بن دائمی · نوبت ${ban.strikeNumber.toLocaleString('fa-IR')}) و نشست‌های فعال لغو شدند.`
+        : `وضعیت حساب به «بن سخت‌افزاری» تغییر یافت (بن ۲۴ ساعته · نوبت ${ban.strikeNumber.toLocaleString('fa-IR')} از ۳) و نشست‌های فعال لغو شدند.`;
+    } else if (name === 'users' && shouldTriggerHardwareUnban) {
+      await adminHardwareUnbanUser({
+        userId: userBefore._id,
+        adminId: req.session.user.id,
+        resetStrikes: false
+      });
+      if (payload.status && payload.status !== 'active') {
+        await User.updateOne({ _id: userBefore._id }, { $set: { status: payload.status } });
+      }
+      item = await User.findById(req.params.id) || item;
+      customSuccessMessage = payload.status === 'active'
+        ? 'بن سخت‌افزاری رفع شد و وضعیت حساب کاربر به «فعال» بازگشت.'
+        : 'بن سخت‌افزاری دستگاه رفع شد و وضعیت جدید حساب ذخیره گردید.';
+    }
     // The courier link can also arrive through this generic editor, not only
     // through the status route, and the customer should hear about it either
     // way. The send claims itself, so an order already texted is untouched.
@@ -5915,9 +6496,30 @@ for (const [name, Model] of Object.entries(adminModels)) {
     // route does.
     if (name === 'reviews' && item?.product) await recomputeProductRating(item.product);
     realtime.publishLiveEvent('content:update', { resource: name });
-    res.json({ message: 'با موفقیت به‌روزرسانی شد', item });
+    if (name === 'users' && (shouldTriggerHardwareBan || shouldTriggerHardwareUnban)) {
+      realtime.publishLiveEvent('content:update', { resource: 'tickets' });
+    }
+    let safeItem = item;
+    if (name === 'users' && item?.toObject) {
+      const summaryMap = await resolveBanSummaryForUsers([item]);
+      const summary = summaryMap.get(String(item._id));
+      const obj = item.toObject();
+      obj.activeSessions = (obj.activeSessions || []).map(({ _id, lastSeenAt, createdAt }) => ({ _id, lastSeenAt, createdAt }));
+      delete obj.lastKnownDeviceHashes;
+      safeItem = {
+        ...obj,
+        status: summary?.effectiveStatus || obj.status,
+        banCount: Number(summary?.banCount ?? obj.banCount ?? 0),
+        hardwareBanActive: Boolean(summary?.hardwareBanActive),
+        hardwareBanPermanent: Boolean(summary?.hardwareBanPermanent),
+        hardwareBanUntil: summary?.hardwareBanUntil || null,
+        activeDeviceBanKey: summary?.activeDeviceBanKey || ''
+      };
+    }
+    res.json({ message: customSuccessMessage, item: safeItem });
   }));
   router.delete(`/admin/${name}/:id`, requireRole('admin'), requireResourceAccess(name, 'delete'), audit(`delete.${name}`, name), asyncHandler(async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('مورد موردنظر پیدا نشد', 404);
     if (name === 'products') {
       await hardDeleteProduct(req.params.id);
       await normalizeProductCodes();
@@ -5966,7 +6568,7 @@ router.post('/admin/wallet-adjust', requireRole('admin'), audit('wallet.adjust',
     const wallet = await Wallet.findOneAndUpdate(
       { user: req.body.user },
       { $setOnInsert: { user: req.body.user, balance: 0 } },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
     const before = wallet.balance;
     try {
@@ -5996,7 +6598,7 @@ router.post('/admin/wallet-adjust', requireRole('admin'), audit('wallet.adjust',
     const updated = await Wallet.findOneAndUpdate(
       { _id: wallet._id, balance: balanceGuard },
       { $inc: { balance: amount } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updated) {
       transaction.status = 'failed';
@@ -6012,13 +6614,13 @@ router.post('/admin/wallet-adjust', requireRole('admin'), audit('wallet.adjust',
       const wallet = await Wallet.findOneAndUpdate(
         { user: req.body.user },
         { $setOnInsert: { user: req.body.user, balance: 0 } },
-        sessionOptions(session, { upsert: true, new: true, setDefaultsOnInsert: true })
+        sessionOptions(session, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true })
       );
       const before = wallet.balance;
       const updated = await Wallet.findOneAndUpdate(
         { _id: wallet._id, ...(amount < 0 ? { balance: { $gte: Math.abs(amount) } } : {}) },
         { $inc: { balance: amount } },
-        sessionOptions(session, { new: true })
+        sessionOptions(session, { returnDocument: 'after' })
       );
       if (!updated) throw new AppError('موجودی کیف پول برای این کاهش کافی نیست', 409);
       [transaction] = await WalletTransaction.create([{
@@ -6327,7 +6929,7 @@ router.put('/admin/site-settings', requireRole('admin'), audit('site.settings', 
       adminUpdate,
       // Every changed value is validated above. Avoid re-validating unrelated
       // legacy preference fields when an old admin document is migrated.
-      { new: true, runValidators: false }
+      { returnDocument: 'after', runValidators: false }
     ).select('fullName email mobile preferences.appearanceTheme preferences.toastCategories')
     : currentAdmin;
   if (!admin) throw new AppError('حساب مدیر پیدا نشد', 404);
@@ -6623,7 +7225,7 @@ router.patch('/admin/broadcasts/recipients/status', requireRole('admin'), audit(
   await BroadcastSuppression.findOneAndUpdate(
     { channel, contact },
     { $set: { reason: String(sanitizeObject(req.body).reason || 'غیرفعال‌شده توسط مدیریت').slice(0, 300), disabledBy: req.session.user.id, disabledAt: new Date() } },
-    { upsert: true, new: true, runValidators: true }
+    { upsert: true, returnDocument: 'after', runValidators: true }
   );
   res.json({ message: 'ارسال اطلاعیه برای این گیرنده غیرفعال شد', active: false });
 }));
@@ -6696,7 +7298,7 @@ router.post('/admin/tickets/:id/replies', requireRole('admin'), attachmentUpload
   const ticket = await SupportTicket.findOneAndUpdate(
     { _id: req.params.id, status: { $ne: 'closed' } },
     { $push: { replies: { message: replyMessage, by: req.session.user.id, role: 'admin', attachments } }, $set: { status: 'answered' } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!ticket) throw new AppError('تیکت پیدا نشد', 404);
   if (ticket.user) await Notification.create({ user: ticket.user, audience: 'user', category: 'tickets', title: 'پاسخ تیکت', message: `به تیکت ${ticket.subject} پاسخ داده شد: ${replyMessage || 'فایل پیوست شد'}`, actionUrl: '/contact', resourceType: 'ticket', resourceId: String(ticket._id) });
@@ -6705,7 +7307,7 @@ router.post('/admin/tickets/:id/replies', requireRole('admin'), attachmentUpload
 }));
 
 router.patch('/admin/tickets/:id/close', requireRole('admin'), audit('ticket.close', 'SupportTicket'), asyncHandler(async (req, res) => {
-  const ticket = await SupportTicket.findByIdAndUpdate(req.params.id, { $set: { status: 'closed', closedAt: new Date(), closedBy: 'admin' } }, { new: true });
+  const ticket = await SupportTicket.findByIdAndUpdate(req.params.id, { $set: { status: 'closed', closedAt: new Date(), closedBy: 'admin' } }, { returnDocument: 'after' });
   if (!ticket) throw new AppError('تیکت پیدا نشد', 404);
   realtime.publishLiveEvent('ticket:update', { ticketId: String(req.params.id), closed: true, userId: ticket.user ? String(ticket.user) : undefined });
   res.json({ message: 'گفت‌وگو بسته شد' });
@@ -6761,7 +7363,7 @@ router.patch('/notifications/:id/read', requireAuth, asyncHandler(async (req, re
 
 router.post('/admin/products/:id/offer', requireRole('admin', 'product_manager'), audit('product.offer', 'Product'), asyncHandler(async (req, res) => {
   const payload = sanitizeObject(req.body);
-  const product = await Product.findByIdAndUpdate(req.params.id, { offer: { active: payload.active !== false && payload.active !== 'false', percent: Number(payload.percent || 0), startsAt: payload.startsAt || undefined, endsAt: payload.endsAt || undefined } }, { new: true, runValidators: true });
+  const product = await Product.findByIdAndUpdate(req.params.id, { offer: { active: payload.active !== false && payload.active !== 'false', percent: Number(payload.percent || 0), startsAt: payload.startsAt || undefined, endsAt: payload.endsAt || undefined } }, { returnDocument: 'after', runValidators: true });
   if (!product) throw new AppError('محصول یافت نشد', 404);
   res.json({ message: 'آفر محصول ذخیره شد', product });
 }));
@@ -6906,6 +7508,7 @@ router.runPaymentReservationSweep = runPaymentReservationSweep;
  * client try).
  */
 router.loadHomeHeroCampaigns = async function loadHomeHeroCampaigns() {
+  if (mongoose.connection.readyState !== 1) return null;
   const now = new Date();
   try {
     const [campaigns, banners] = await Promise.all([

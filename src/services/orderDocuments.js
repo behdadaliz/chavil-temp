@@ -162,13 +162,15 @@ function invoiceBodyHtml(order = {}, company = {}) {
   const rows = items.map((item, index) => {
     const unit = Number(item.price) || 0;
     const quantity = Number(item.quantity) || 0;
+    const boxTotalPrice = Number(item.boxTotalPrice) || 0;
+    const boxNote = item.boxName ? `<small>باکس: ${escapeHtml(item.boxName)}${boxTotalPrice > 0 ? ` (${money(boxTotalPrice)})` : ''}</small>` : '';
     return `<tr>
       <td class="col-index">${faNumber(index + 1)}</td>
-      <td class="col-title"><b>${escapeHtml(item.title || 'کالا')}</b>${item.productCode ? `<small dir="ltr">${escapeHtml(item.productCode)}</small>` : ''}</td>
+      <td class="col-title"><b>${escapeHtml(item.title || 'کالا')}</b>${item.productCode ? `<small dir="ltr">${escapeHtml(item.productCode)}</small>` : ''}${boxNote}</td>
       <td class="col-volume">${escapeHtml(lineVolume(item))}</td>
       <td class="col-qty">${faNumber(quantity)}</td>
       <td class="col-unit">${money(unit)}</td>
-      <td class="col-total"><b>${money(unit * quantity)}</b></td>
+      <td class="col-total"><b>${money(unit * quantity + boxTotalPrice)}</b></td>
     </tr>`;
   }).join('');
 
@@ -242,6 +244,7 @@ function invoiceBodyHtml(order = {}, company = {}) {
     <div class="doc-totals">
       <p><span>جمع کالاها</span><b>${money(order.subtotal)}</b></p>
       ${discount > 0 ? `<p class="is-discount"><span>تخفیف</span><b>− ${money(discount)}</b></p>` : ''}
+      ${Number(order.boxTotal) > 0 ? `<p><span>هزینه باکس</span><b>${money(order.boxTotal)}</b></p>` : ''}
       <p><span>هزینه ارسال</span><b>${money(order.shippingCost)}</b></p>
       ${Number(order.walletUsed) > 0 ? `<p><span>پرداخت از کیف پول</span><b>${money(order.walletUsed)}</b></p>` : ''}
       <p class="is-final"><span>مبلغ قابل پرداخت</span><b>${money(order.finalAmount)}</b></p>

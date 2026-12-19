@@ -7,7 +7,7 @@ function validationMessage(err) {
     const messages = Object.values(err.errors).map((item) => item.message).filter(Boolean);
     if (messages.length) return messages.join('، ');
   }
-  if (err.name === 'CastError') return `${err.path || 'شناسه'} معتبر نیست`;
+  if (err.name === 'CastError') return 'شناسه یا مقدار ارسال‌شده معتبر نیست';
   return 'اطلاعات ارسال‌شده معتبر نیست؛ فیلدها و فایل‌ها را بررسی کنید';
 }
 
@@ -49,7 +49,10 @@ function errorHandler(err, req, res, next) {
     // Only for operational errors: an unexpected failure must not describe the
     // shape of anything internal.
     ...(err.isOperational && err.field ? { field: err.field } : {}),
-    ...(err.code === 'EBADCSRFTOKEN' ? { code: 'CSRF_INVALID' } : {}),
+    ...(err.isOperational && err.errorCode ? { errorCode: err.errorCode } : {}),
+    ...(err.isOperational && typeof err.hasAlternativeGateway === 'boolean' ? { hasAlternativeGateway: err.hasAlternativeGateway } : {}),
+    ...(err.code === 'EBADCSRFTOKEN' ? { code: 'CSRF_INVALID', errorCode: 'CSRF_INVALID' } : {}),
+    ...(!err.errorCode && status === 401 ? { errorCode: 'UNAUTHORIZED' } : {}),
     ...(env.exposeErrorStacks ? { stack: err.stack } : {})
   });
 }

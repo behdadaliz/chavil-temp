@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const { Schema } = mongoose;
 
 const roles = ['customer', 'admin', 'product_manager'];
-const accountStatuses = ['active', 'blocked', 'pending_verification', 'inactive'];
+const accountStatuses = ['active', 'blocked', 'hardware_banned', 'pending_verification', 'inactive'];
 const productStatuses = ['draft', 'scheduled', 'active', 'inactive'];
 const orderStatuses = ['pending', 'paid', 'processing', 'shipped', 'delivered', 'canceled', 'refunded', 'custom'];
 const paymentStatuses = ['pending', 'verifying', 'success', 'failed', 'cancelled'];
@@ -41,7 +41,7 @@ const User = new Schema({
   passwordHash: { type: String, required: true, select: false },
   role: { type: String, enum: roles, default: 'customer' },
   status: { type: String, enum: accountStatuses, default: 'pending_verification' },
-  referralCode: { type: String, unique: true, index: true },
+  referralCode: { type: String, unique: true, sparse: true },
   invitedBy: { type: Schema.Types.ObjectId, ref: 'User' },
   mobileVerifiedAt: Date,
   mobileVerificationCodeHash: { type: String, select: false },
@@ -102,7 +102,12 @@ const User = new Schema({
     }
   },
   adminNotes: [{ note: String, by: { type: Schema.Types.ObjectId, ref: 'User' }, createdAt: { type: Date, default: Date.now } }],
-  activeSessions: [{ sessionId: String, ip: String, userAgent: String, lastSeenAt: Date, createdAt: { type: Date, default: Date.now } }],
+  activeSessions: [{ sessionId: String, deviceHash: String, ip: String, userAgent: String, lastSeenAt: Date, createdAt: { type: Date, default: Date.now } }],
+  lastKnownDeviceHashes: { type: [String], default: [] },
+  banCount: { type: Number, default: 0, min: 0 },
+  hardwareBanActive: { type: Boolean, default: false, index: true },
+  hardwareBanPermanent: { type: Boolean, default: false },
+  hardwareBanUntil: { type: Date, default: null },
   // When this account was last active on the site, for the admin users list.
   // Written by requireAuth on authenticated traffic and throttled there, so it
   // is accurate to within a few minutes rather than to the request. Indexed
@@ -193,6 +198,18 @@ const Product = new Schema({
   gallery: [{ url: String, alt: String }],
   specifications: [{ key: String, value: String }],
   variants: [{ sku: String, title: String, color: String, size: String, model: String, weight: String, capacity: String, price: Number, discountPrice: Number, stock: { type: Number, default: 0 }, image: String }],
+  boxes: {
+    type: [{
+      id: { type: String, required: true, trim: true },
+      name: { type: String, trim: true, maxlength: 120, default: '' },
+      imageUrl: { type: String, required: true, trim: true },
+      price: { type: Number, min: 0, default: 0 },
+      chargePrice: { type: Boolean, default: false },
+      isDefault: { type: Boolean, default: false },
+      sortOrder: { type: Number, default: 0 }
+    }],
+    default: []
+  },
   tags: [{ type: String, trim: true, index: true }],
   seoTitle: String,
   seoDescription: String,
@@ -254,16 +271,30 @@ const Address = new Schema({
 }, { timestamps: true });
 
 const Order = new Schema({
-  orderNumber: { type: String, unique: true, index: true },
+  orderNumber: { type: String, unique: true },
   idempotencyKey: { type: String, index: true },
   user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-  items: [{ product: { type: Schema.Types.ObjectId, ref: 'Product' }, variantSku: String, volume: String, title: String, price: Number, quantity: Number, thumbnail: String }],
+  items: [{
+    product: { type: Schema.Types.ObjectId, ref: 'Product' },
+    variantSku: String,
+    volume: String,
+    title: String,
+    price: Number,
+    quantity: Number,
+    thumbnail: String,
+    boxId: String,
+    boxName: String,
+    boxImageUrl: String,
+    boxUnitPrice: { type: Number, default: 0 },
+    boxTotalPrice: { type: Number, default: 0 }
+  }],
   address: Object,
   addressSnapshot: Object,
   customerNote: { type: String, maxlength: 1000 },
   adminNotes: [{ note: String, by: { type: Schema.Types.ObjectId, ref: 'User' }, createdAt: { type: Date, default: Date.now } }],
   subtotal: Number,
   discountTotal: { type: Number, default: 0 },
+  boxTotal: { type: Number, default: 0 },
   shippingMethod: { type: Schema.Types.ObjectId, ref: 'ShippingMethod' },
   shippingMethodTitle: String,
   shippingCost: { type: Number, default: 0 },
@@ -616,6 +647,7 @@ const ProductQuestion = new Schema({
   root: { type: Schema.Types.ObjectId, ref: 'ProductQuestion' },
   question: { type: String, required: true, maxlength: 1000 },
   isQuestion: { type: Boolean, default: false },
+  rating: { type: Number, min: 1, max: 5 },
   answer: String,
   answeredBy: { type: Schema.Types.ObjectId, ref: 'User' },
   status: { type: String, enum: ['pending', 'answered', 'rejected', 'published'], default: 'published' },
@@ -658,7 +690,7 @@ const Notification = new Schema({
   title: { type: String, required: true },
   message: { type: String, required: true },
   actionUrl: { type: String, maxlength: 500 },
-  resourceType: { type: String, enum: ['order', 'ticket', 'product', 'user', 'payment', 'system'] },
+  resourceType: { type: String, enum: ['order', 'ticket', 'product', 'user', 'payment', 'system', 'security_ban'] },
   resourceId: String,
   seenAt: Date,
   seenBy: [{ type: Schema.Types.ObjectId, ref: 'User' }],
@@ -813,6 +845,14 @@ const SupportTicket = new Schema({
   status: { type: String, enum: ['open', 'pending_user', 'answered', 'closed'], default: 'open' },
   closedAt: Date,
   closedBy: { type: String, enum: ['user', 'admin'] },
+  banContext: {
+    banId: { type: Schema.Types.ObjectId, ref: 'SecurityBan' },
+    banKey: String,
+    deviceHash: String,
+    strikeNumber: Number,
+    isPermanent: Boolean,
+    reason: String
+  },
   deletedAt: Date,
   replies: [{ message: String, by: { type: Schema.Types.ObjectId, ref: 'User' }, role: { type: String, enum: ['user', 'admin', 'guest'], default: 'user' }, attachments: [AttachmentSchema], createdAt: { type: Date, default: Date.now } }]
 }, { timestamps: true });
@@ -834,6 +874,49 @@ const JobLock = new Schema({
   owner: { type: String, required: true },
   lockUntil: { type: Date, required: true, index: true }
 }, { timestamps: true });
+
+// Historical device_bans are intentionally NOT deleted by a MongoDB TTL index
+// so strike history (banCount escalation to permanent on the 4th ban) and
+// forensic audit trails remain accurate indefinitely.
+const SecurityBan = new Schema({
+  banKey: { type: String, required: true, unique: true },
+  status: { type: String, enum: ['active', 'lifted', 'expired', 'reset'], default: 'active', index: true },
+  strikeReset: { type: Boolean, default: false, index: true },
+  source: { type: String, enum: ['system', 'admin'], default: 'system' },
+  ipHash: { type: String, index: true },
+  deviceHash: { type: String, index: true },
+  userId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+  userSnapshot: {
+    fullName: String,
+    username: String,
+    mobile: String,
+    email: String
+  },
+  reason: { type: String, required: true, maxlength: 200 },
+  strikeNumber: { type: Number, default: 1, min: 1 },
+  isPermanent: { type: Boolean, default: false },
+  expiresAt: { type: Date, default: null },
+  riskScore: { type: Number, default: 0 },
+  forensics: {
+    ips: { type: [String], default: [] },
+    userAgent: { type: String, maxlength: 260 },
+    secChUa: { type: String, maxlength: 180 },
+    acceptLanguage: { type: String, maxlength: 80 },
+    endpoints: { type: [String], default: [] },
+    payloads: { type: [String], default: [] },
+    tamperedHeaders: { type: [String], default: [] },
+    rules: { type: [String], default: [] },
+    collectedAt: Date
+  },
+  hits: { type: Number, default: 1, min: 1 },
+  lastTriggeredAt: { type: Date, default: Date.now },
+  liftedAt: Date,
+  liftedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  liftedReason: { type: String, maxlength: 240 }
+}, { timestamps: true, collection: 'device_bans' });
+SecurityBan.index({ status: 1, deviceHash: 1 });
+SecurityBan.index({ status: 1, ipHash: 1 });
+SecurityBan.index({ status: 1, userId: 1 });
 
 module.exports = {
   Counter: mongoose.model('Counter', Counter),
@@ -872,5 +955,6 @@ module.exports = {
   BroadcastSuppression: mongoose.model('BroadcastSuppression', BroadcastSuppression),
   StoredAsset: mongoose.model('StoredAsset', StoredAsset),
   JobLock: mongoose.model('JobLock', JobLock),
+  SecurityBan: mongoose.model('SecurityBan', SecurityBan),
   ContentPage: mongoose.model('ContentPage', ContentPage)
 };

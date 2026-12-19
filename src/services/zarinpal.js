@@ -131,8 +131,8 @@ function validAmount(value) {
  */
 function merchantId() {
   const id = String(env.zarinpal.merchantId || '').trim();
-  if (!id) throw new AppError('درگاه پرداخت هنوز پیکربندی نشده است؛ شناسه پذیرنده زرین‌پال را در تنظیمات سرور وارد کنید', 503);
-  if (id.length !== 36) throw new AppError('شناسه پذیرنده زرین‌پال باید دقیقاً ۳۶ کاراکتر باشد؛ مقدار ZARINPAL_MERCHANT_ID را بررسی کنید', 503);
+  if (!id) throw new AppError('ارتباط با درگاه پرداخت برقرار نشد', 503, { errorCode: 'PAYMENT_GATEWAY_ERROR', hasAlternativeGateway: false });
+  if (id.length !== 36) throw new AppError('ارتباط با درگاه پرداخت برقرار نشد', 503, { errorCode: 'PAYMENT_GATEWAY_ERROR', hasAlternativeGateway: false });
   return id;
 }
 
@@ -173,13 +173,13 @@ async function gatewayRequest(path, body) {
       cause: String(error?.name || 'FetchError'),
       message: String(error?.message || '').slice(0, 300)
     });
-    throw new AppError('ارتباط با درگاه پرداخت برقرار نشد؛ چند لحظه دیگر دوباره تلاش کنید', 504);
+    throw new AppError('ارتباط با درگاه پرداخت برقرار نشد', 504, { errorCode: 'PAYMENT_GATEWAY_ERROR', hasAlternativeGateway: false });
   }
 
   const text = await response.text();
   if (text.length > 64 * 1024) {
     logger.error('zarinpal returned an oversized body', { path, host: gatewayBase(), status: response.status, bytes: text.length });
-    throw new AppError('پاسخ درگاه پرداخت قابل پردازش نیست', 502);
+    throw new AppError('ارتباط با درگاه پرداخت برقرار نشد', 502, { errorCode: 'PAYMENT_GATEWAY_ERROR', hasAlternativeGateway: false });
   }
 
   let payload = null;
@@ -221,7 +221,7 @@ async function gatewayRequest(path, body) {
     durationMs: Date.now() - started,
     body: text.slice(0, 1000)
   });
-  throw new AppError('درگاه پرداخت پاسخ قابل پردازش نداد؛ اگر تکرار شد با پشتیبانی تماس بگیرید', 502);
+  throw new AppError('ارتباط با درگاه پرداخت برقرار نشد', 502, { errorCode: 'PAYMENT_GATEWAY_ERROR', hasAlternativeGateway: false });
 }
 
 /** The status code from a gateway reply, wherever it put it. */
@@ -254,15 +254,15 @@ function readRequestResult(gateway) {
 
   // Configuration faults are ours to fix, not the customer's to retry.
   if ([-9, -10, -11, -15, -16, -17].includes(errorCode)) {
-    throw new AppError(gatewayMessage(errorCode, 'درگاه پرداخت فروشگاه پیکربندی نشده است'), 503);
+    throw new AppError('ارتباط با درگاه پرداخت برقرار نشد', 503, { errorCode: 'PAYMENT_GATEWAY_ERROR', hasAlternativeGateway: false });
   }
   if (Number.isFinite(errorCode) && errorCode < 0) {
-    throw new AppError(gatewayMessage(errorCode), 502);
+    throw new AppError(gatewayMessage(errorCode), 502, { errorCode: 'PAYMENT_GATEWAY_ERROR', hasAlternativeGateway: false });
   }
   if (gateway?.data?.authority && !authority) {
-    throw new AppError('شناسه بازگشتی درگاه پرداخت قابل استفاده نیست', 502);
+    throw new AppError('ارتباط با درگاه پرداخت برقرار نشد', 502, { errorCode: 'PAYMENT_GATEWAY_ERROR', hasAlternativeGateway: false });
   }
-  throw new AppError('درگاه پرداخت شناسه پرداخت صادر نکرد؛ دوباره تلاش کنید', 502);
+  throw new AppError('ارتباط با درگاه پرداخت برقرار نشد', 502, { errorCode: 'PAYMENT_GATEWAY_ERROR', hasAlternativeGateway: false });
 }
 
 async function requestPayment({ amount, description, callbackUrl, mobile, email }) {

@@ -504,12 +504,24 @@ function bindGlobalActionDelegates() {
       return;
     }
 
+    if (button.dataset.checkoutDisabled === 'true' || (button.tagName === 'A' && button.getAttribute('href') === '/checkout' && window.chavillCheckoutEnabled === false)) {
+      event.preventDefault();
+      toast('عملیات ناموفق بود');
+      return;
+    }
+
     if (button.dataset.cartAdd) {
       event.preventDefault();
-      const variantSku = button.dataset.variantSku || (button.dataset.variantSource ? $(button.dataset.variantSource)?.value : undefined);
+      const sourceSelector = button.dataset.variantSource || '';
+      const select = sourceSelector ? $(sourceSelector) : null;
+      const variantSku = button.dataset.variantSku || select?.value || undefined;
       if (button.dataset.volumeRequired === 'true' && !variantSku) {
-        toast('ابتدا حجم محصول را انتخاب کنید');
-        $(button.dataset.variantSource)?.focus();
+        if (typeof openProductVolumePrompt === 'function') {
+          openProductVolumePrompt(button.dataset.cartAdd, select || $('#variantSku'), button);
+        } else {
+          toast('لطفاً حجم موردنظر را انتخاب کنید');
+          select?.focus();
+        }
         return;
       }
       addCart(button.dataset.cartAdd, variantSku, button);
@@ -529,7 +541,7 @@ function bindGlobalActionDelegates() {
     if (button.dataset.quickView) {
       event.preventDefault();
       if (typeof openQuickView === 'function') openQuickView(button.dataset.quickView, button);
-      else location.href = `/product?slug=${encodeURIComponent(button.dataset.quickView)}`;
+      else location.href = `/product/${encodeURIComponent(button.dataset.quickView)}`;
       return;
     }
 
@@ -672,7 +684,7 @@ function setupLiveUpdates() {
     const page = location.pathname.replace(/\/$/, '') || '/';
     if (page === '/' || page === '/index') await loadHome();
     if (page === '/products') await loadProducts('#products', location.search);
-    if (page === '/product') await loadProductDetail();
+    if (page === '/product' || page.startsWith('/product/')) await loadProductDetail();
     if (page === '/cart') await loadCart();
     if (page === '/checkout') await checkout(true);
     if (page === ADMIN_PANEL_PATH && currentAuth.user?.role === 'admin') {
@@ -808,6 +820,7 @@ function setButtonBusy(button, busy, busyLabel = 'در حال انجام…') {
 async function applyPublicSiteSettings() {
   const rows = await api('/settings/public').catch(() => []);
   const settings = Object.fromEntries((Array.isArray(rows) ? rows : []).map((row) => [row.key, row.value]));
+  window.chavillCheckoutEnabled = settings.checkoutEnabled !== false;
   document.querySelectorAll('[data-site-message]').forEach((item) => item.remove());
   const nav = document.querySelector('.nav');
   const supportEnabled = settings.supportEnabled !== false;
@@ -853,9 +866,16 @@ async function applyPublicSiteSettings() {
 
 async function refreshCsrfToken() {
   if (navigator.onLine === false) throw new Error('اتصال اینترنت در دسترس نیست');
-  const response = await fetch('/api/csrf?_=' + Date.now(), { credentials: 'include', cache: 'no-store' });
+  const secHeaders = window.ChavilSecurity?.getSecurityHeaders?.() || {};
+  const response = await fetch('/api/csrf?_=' + Date.now(), {
+    credentials: 'include',
+    cache: 'no-store',
+    headers: secHeaders
+  });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok || !payload.csrfToken) throw new Error('دریافت اعتبار فرم ممکن نشد');
+  window.ChavilSecurity?.handleApiResponse?.(response.status, payload);
+  if (!response.ok || !payload.csrfToken) throw new Error(payload.message || 'دریافت اعتبار فرم ممکن نشد');
+  if (payload.deviceKey) window.ChavilSecurity?.setDeviceKey?.(payload.deviceKey);
   CSRF = payload.csrfToken;
   return CSRF;
 }
@@ -893,9 +913,12 @@ async function performApiRequest(path, options = {}) {
   const { csrfRetry = false, timeoutMs = 20000, signal: callerSignal, ...fetchOptions } = options;
   const method = String(fetchOptions.method || 'GET').toUpperCase();
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !CSRF) await refreshCsrfToken();
+  const secHeaders = window.ChavilSecurity?.getSecurityHeaders?.() || {};
   const headers = {
+    ...secHeaders,
     ...(fetchOptions.headers || {}),
     'content-type': 'application/json',
+    'X-Chavil-CSRF': CSRF,
     'CSRF-Token': CSRF
   };
 
@@ -927,26 +950,67 @@ async function performApiRequest(path, options = {}) {
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
   }
-  const payload = await response.json().catch(() => ({ message: 'خطا در ارتباط با سرور' }));
+  const payload = await response.json().catch(() => null);
+  window.ChavilSecurity?.handleApiResponse?.(response.status, payload);
 
-  if (response.status === 503 && payload.maintenance && location.pathname !== '/login') {
+  if (response.status === 503 && payload?.maintenance && location.pathname !== '/login') {
     location.reload();
     throw Object.assign(new Error(payload.message), { status: 503, payload });
   }
 
-  if (isCsrfFailure(response, payload) && !csrfRetry) {
+  if (payload && isCsrfFailure(response, payload) && !csrfRetry) {
     await refreshCsrfToken();
     return performApiRequest(path, { ...options, csrfRetry: true });
   }
 
   if (!response.ok) {
-    const error = Error(payload.message || 'خطا در انجام درخواست');
+    const error = new Error(payload?.message || (response.status === 401 ? 'لطفاً مجدداً وارد حساب کاربری خود شوید' : 'عملیات ناموفق بود'));
     error.status = response.status;
-    error.payload = payload;
+    error.payload = payload || { message: error.message };
+    error.errorCode = payload?.errorCode || payload?.code || (response.status === 401 ? 'UNAUTHORIZED' : '');
     throw error;
   }
 
-  return payload;
+  return payload || {};
+}
+
+function friendlyCheckoutError(error) {
+  if (!error) return 'عملیات ناموفق بود';
+  const payload = error.payload || {};
+  const code = String(error.errorCode || payload.errorCode || payload.code || '').trim();
+  const hasStatus = Number.isFinite(Number(error.status)) && Number(error.status) > 0;
+  if (!hasStatus || error.offline) {
+    return 'عملیات ناموفق بود، لطفاً اتصال اینترنت خود را بررسی کرده و دوباره تلاش کنید';
+  }
+  switch (code) {
+    case 'ORDERING_DISABLED':
+      return 'عملیات ناموفق بود';
+    case 'MISSING_REQUIRED_FIELDS':
+      return payload.field && payload.message ? payload.message : 'پر کردن فیلدهای الزامی اجباری است';
+    case 'BOX_SELECTION_REQUIRED':
+      return 'انتخاب باکس اجباری است';
+    case 'PAYMENT_GATEWAY_ERROR':
+      return payload.hasAlternativeGateway
+        ? 'ارتباط با درگاه پرداخت برقرار نشد، لطفاً درگاه دیگری انتخاب کنید'
+        : 'ارتباط با درگاه پرداخت برقرار نشد';
+    case 'OUT_OF_STOCK':
+      return 'موجودی یکی از کالاهای سبد خرید کافی نیست';
+    case 'INVALID_COUPON':
+      return 'کد تخفیف نامعتبر یا منقضی است';
+    case 'TERMS_NOT_ACCEPTED':
+      return 'لطفاً ابتدا شرایط و قوانین را بپذیرید';
+    case 'EMPTY_CART':
+      return 'سبد خرید شما خالی است';
+    case 'INSUFFICIENT_WALLET':
+      return 'موجودی کیف پول کافی نیست';
+    case 'UNAUTHORIZED':
+      return 'لطفاً مجدداً وارد حساب کاربری خود شوید';
+    default:
+      if (Number(error.status) === 401) return 'لطفاً مجدداً وارد حساب کاربری خود شوید';
+      return (payload.message && !String(payload.message).includes('ارتباط با سرور'))
+        ? String(payload.message)
+        : 'عملیات ناموفق بود';
+  }
 }
 
 function api(path, options = {}) {
@@ -1021,10 +1085,11 @@ async function performApiForm(path, formData, options = {}) {
   let response;
   try {
     if (navigator.onLine === false) throw Object.assign(new Error('اتصال اینترنت در دسترس نیست'), { offline: true });
+    const secHeaders = window.ChavilSecurity?.getSecurityHeaders?.() || {};
     response = await fetch('/api' + path, {
       credentials: 'include',
       method: fetchOptions.method || 'POST',
-      headers: { 'CSRF-Token': CSRF },
+      headers: { ...secHeaders, 'X-Chavil-CSRF': CSRF, 'CSRF-Token': CSRF },
       body: formData,
       signal: callerSignal || timeoutController?.signal
     });
@@ -1037,6 +1102,7 @@ async function performApiForm(path, formData, options = {}) {
     if (timeoutId) clearTimeout(timeoutId);
   }
   const payload = await response.json().catch(() => ({ message: 'خطا در ارسال فایل' }));
+  window.ChavilSecurity?.handleApiResponse?.(response.status, payload);
   if (response.status === 503 && payload.maintenance && location.pathname !== '/login') {
     location.reload();
     throw Object.assign(new Error(payload.message), { status: 503, payload });
@@ -1126,7 +1192,6 @@ function renderAccountEntries(user) {
   // decided an admin's destination. Recomputed here so an admin on their own
   // panel sees the entry marked current, same as a customer would on theirs.
   markCurrentNavigation($('.bottom-nav'));
-  markStandaloneNavCurrent();
 }
 
 function renderNavShell() {
@@ -1153,10 +1218,10 @@ function renderNavShell() {
 function markCurrentNavigation(container) {
   if (!container) return;
   const rawCurrentPath = location.pathname.replace(/\/$/, '') || '/';
-  const currentPath = rawCurrentPath === '/product' ? '/products' : rawCurrentPath;
+  const currentPath = (rawCurrentPath === '/product' || rawCurrentPath.startsWith('/product/')) ? '/products' : rawCurrentPath;
   const currentHash = location.hash || '';
   const links = [...container.querySelectorAll('a[href]')];
-  const samePath = (url) => url.pathname.replace(/\/$/, '') === currentPath;
+  const samePath = (url) => (url.pathname.replace(/\/$/, '') || '/') === currentPath;
   // Any link here that carries a hash tells us this destination is hash-routed,
   // so "no hash" is a real state to distinguish rather than a wildcard.
   const hashRouted = links.some((link) => samePath(new URL(link.href, location.origin)) && new URL(link.href, location.origin).hash);
@@ -2124,7 +2189,7 @@ function renderSearchSuggestions(result, term) {
 
   let index = 0;
   const productRows = products.map((product) => {
-    const href = '/product?slug=' + encodeURIComponent(product.slug || '');
+    const href = '/product/' + encodeURIComponent(product.slug || '');
     const price = productPrice(product);
     const id = 'suggest-' + index;
     const markup = `<a class="search-suggest-row" id="${id}" role="option" aria-selected="false" tabindex="-1"
@@ -2908,6 +2973,33 @@ function prettyConfirm(title, message, confirmText = 'تأیید') {
   });
 }
 
+function showInfoModal(title, message, closeText = 'متوجه شدم') {
+  document.querySelector('.chavill-info-modal')?.remove();
+  const modal = document.createElement('div');
+  modal.className = 'cv-modal pretty-confirm-backdrop confirm-dialog-backdrop chavill-info-modal';
+  modal.innerHTML = `<section class="cv-modal-panel pretty-confirm confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="chavillInfoModalTitle">
+    <button class="cv-modal-close pretty-confirm-x" type="button" data-info-close aria-label="بستن">×</button>
+    <span class="confirm-dialog-label">اطلاع‌رسانی</span>
+    <h3 id="chavillInfoModalTitle">${escapeHtml(title)}</h3>
+    <p>${escapeHtml(message)}</p>
+    <div class="row"><button class="btn" type="button" data-info-close>${escapeHtml(closeText)}</button></div>
+  </section>`;
+  document.body.appendChild(modal);
+  document.body.classList.add('has-modal');
+  window.__chavillOverlaySync?.();
+  const close = () => {
+    document.removeEventListener('keydown', onKeydown);
+    modal.remove();
+    document.body.classList.remove('has-modal');
+    window.__chavillOverlaySync?.();
+  };
+  const onKeydown = (event) => { if (event.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKeydown);
+  modal.querySelectorAll('[data-info-close]').forEach((btn) => btn.addEventListener('click', close));
+  modal.addEventListener('click', (event) => { if (event.target === modal) close(); });
+  modal.querySelector('[data-info-close]')?.focus();
+}
+
 /* --------------------------------------------------------------------------
  * The layout switch.
  *
@@ -3574,73 +3666,6 @@ function setupPwa() {
  * the ordinary browser view is untouched.
  * -------------------------------------------------------------------------- */
 
-const STANDALONE_NAV = [
-  { href: '/', label: 'خانه', match: (p) => p === '/' || p === '/index',
-    icon: '<path d="M4 10.5 12 4l8 6.5"/><path d="M6 10v9a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-9"/>' },
-  { href: '/products', label: 'محصولات', match: (p) => p.startsWith('/product'),
-    icon: '<rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/>' },
-  { href: '/cart', label: 'سبد خرید', match: (p) => p === '/cart' || p === '/checkout',
-    icon: '<path d="M3 5h2l2.2 9.6a1.8 1.8 0 0 0 1.8 1.4h7.6a1.8 1.8 0 0 0 1.8-1.4L20 8H6.6"/><circle cx="10" cy="19.5" r="1.3"/><circle cx="17" cy="19.5" r="1.3"/>' },
-  // The account tab takes its destination from accountEntryDestination() like
-  // every other account control, rather than hard-coding /user-panel -- which
-  // is what sent admins to the customer panel from inside the installed app.
-  { href: '/user-panel', label: 'حساب', account: true,
-    match: (p) => p === '/user-panel' || p === '/login' || p === '/register' || p === ADMIN_PANEL_PATH,
-    icon: '<circle cx="12" cy="8.5" r="3.6"/><path d="M4.8 20a7.4 7.4 0 0 1 14.4 0"/>' }
-];
-
-function currentNavPath() {
-  return (location.pathname.replace(/\.html$/, '').replace(/\/$/, '') || '/');
-}
-
-/**
- * Re-mark which tab of the installed app's bar is current.
- *
- * Run again once the session is known, because until then an admin's account
- * tab pointed at a path the "is this the current page" test had never heard of,
- * so an admin sitting on their own panel saw no tab marked at all.
- */
-function markStandaloneNavCurrent() {
-  const nav = document.querySelector('.app-bottom-nav');
-  if (!nav) return;
-  const path = currentNavPath();
-  for (const link of nav.querySelectorAll('.app-nav-item')) {
-    const item = STANDALONE_NAV[Number(link.dataset.navIndex)];
-    const active = Boolean(item && item.match(path));
-    link.classList.toggle('is-active', active);
-    if (active) link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
-  }
-}
-
-function renderStandaloneNav() {
-  if (document.querySelector('.app-bottom-nav')) return;
-  // The bar is a phone-width affordance; a desktop PWA window keeps its header
-  // navigation instead, so there is no reason to put it in the DOM there.
-  if (!isMobileLayout()) return;
-  const path = currentNavPath();
-  const items = STANDALONE_NAV.map((item, index) => {
-    const active = item.match(path);
-    // The account tab is marked so renderAccountEntries() can point it at the
-    // right panel once the session is known -- the bar is built before /api/me
-    // has answered, so its destination is corrected rather than guessed here.
-    const account = item.account
-      ? ` data-account-entry="compact" aria-label="${escapeHtml(accountEntryDestination().ariaLabel)}"`
-      : '';
-    const href = item.account ? accountEntryDestination().href : item.href;
-    const label = item.account ? (accountEntryDestination().isAdmin ? 'مدیریت' : item.label) : item.label;
-    return `<a class="app-nav-item${active ? ' is-active' : ''}" href="${escapeHtml(href)}" data-nav-index="${index}"${active ? ' aria-current="page"' : ''}${account}>`
-      + `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${item.icon}</svg>`
-      + `<span>${escapeHtml(label)}</span></a>`;
-  }).join('');
-  const nav = document.createElement('nav');
-  nav.className = 'app-bottom-nav';
-  nav.setAttribute('aria-label', 'ناوبری اصلی برنامه');
-  nav.innerHTML = items;
-  document.body.appendChild(nav);
-  document.documentElement.classList.add('has-app-nav');
-}
-
 function setupStandaloneShell() {
   if (!isStandaloneApp()) {
     pwaLog('browser mode: standalone shell not applied');
@@ -3648,7 +3673,9 @@ function setupStandaloneShell() {
   }
   document.documentElement.classList.add('is-standalone');
   pwaLog('standalone shell applied');
-  renderStandaloneNav();
+  // Use the single unified floating .bottom-nav glass island across both browser
+  // and installed PWA views (no duplicate legacy .app-bottom-nav).
+  markCurrentNavigation($('.bottom-nav'));
 
   // In an installed app an external link opening in-place is a dead end, since
   // there is no browser chrome to go back with.

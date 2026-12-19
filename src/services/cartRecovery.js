@@ -20,7 +20,7 @@ async function acquireLease() {
     const lease = await JobLock.findOneAndUpdate(
       { key: 'cart-recovery', $or: [{ lockUntil: { $lte: now } }, { owner: workerId }] },
       { $set: { owner: workerId, lockUntil: new Date(Date.now() + LEASE_MS) } },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
     return lease?.owner === workerId;
   } catch (error) {

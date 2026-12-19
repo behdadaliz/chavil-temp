@@ -701,7 +701,7 @@ body.is-ready .shell-loader { display: none; }
   color: #0a8062;
   box-shadow: 0 16px 34px rgba(10,131,101,.16);
   cursor: pointer;
-  font: 900 1.2rem/1 Tahoma, Arial, sans-serif;
+  font: 900 1.2rem/1 Vazirmatn, Tahoma, sans-serif;
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   transition: transform .2s ease, background .2s ease;

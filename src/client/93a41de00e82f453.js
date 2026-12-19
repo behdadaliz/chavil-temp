@@ -13,9 +13,9 @@ var adminResources = {
       { name: 'shortDescription', label: 'توضیح کوتاه' },
       { name: 'description', label: 'توضیحات کامل', type: 'richtext', required: true },
       { name: 'volumeOptions', label: 'حجم‌های محصول', type: 'volume-list', required: true },
+      { name: 'boxes', label: 'باکس‌های ارسال محصول (اختیاری)', type: 'box-list' },
       { name: 'tagsText', label: 'برچسب‌ها؛ با ویرگول جدا کنید' },
       { name: 'categories', label: 'دسته‌بندی و مشخصات محصول', type: 'category-tree-picker', source: 'categories', optional: true, multiple: true },
-      { name: 'featured', label: 'محصول پیشنهادی باشد', type: 'checkbox' },
       { name: 'offerActive', label: 'آفر فعال باشد', type: 'checkbox' },
       { name: 'offerPercent', label: 'درصد آفر (۱ تا ۹۰)', type: 'number' },
       // Minutes, not a deadline. Picking a date meant working out "what time is
@@ -85,7 +85,8 @@ var adminResources = {
       { name: 'mobile', label: 'شماره موبایل', dir: 'ltr', maxLength: 20, hint: 'با ۰۹ شروع شود؛ خالی گذاشتن یعنی شماره فعلی دست‌نخورده بماند.' },
       { name: 'email', label: 'ایمیل', dir: 'ltr', maxLength: 160, hint: 'خالی گذاشتن یعنی ایمیل فعلی دست‌نخورده بماند.' },
       { name: 'role', label: 'نقش', type: 'select', captioned: true, options: [['customer', 'مشتری'], ['product_manager', 'مدیر محصول'], ['admin', 'مدیر']] },
-      { name: 'status', label: 'وضعیت', type: 'select', captioned: true, hint: '«حذف کامل حساب» غیرقابل بازگشت است و داده‌های وابسته را هم پاک می‌کند.', options: [['active', 'فعال'], ['blocked', 'مسدود موقت'], ['inactive', 'حذف کامل حساب']] },
+      { name: 'status', label: 'وضعیت حساب', type: 'select', captioned: true, hint: '«بن سخت‌افزاری» نشست‌ها را فوراً لغو و دستگاه را مسدود می‌کند (نوبت ۱ تا ۳: ۲۴ ساعته، نوبت ۴: دائمی). «حذف کامل حساب» غیرقابل بازگشت است.', options: [['active', 'فعال'], ['blocked', 'بن اکانت (مسدود موقت)'], ['hardware_banned', 'بن سخت‌افزاری'], ['inactive', 'حذف کامل حساب']] },
+      { name: 'password', label: 'تغییر رمز عبور', type: 'password-optional', dir: 'ltr', maxLength: 128, placeholder: 'رمز عبور جدید (اختیاری)', hint: 'در صورت عدم نیاز به تغییر رمز، خالی بگذارید (حداقل ۸ کاراکتر).' },
       { name: 'walletAdjustment', label: 'افزودن اعتبار کیف پول', type: 'number', wallet: true, hint: 'مبلغ به تومان. برای کم کردن اعتبار، عدد منفی وارد کنید. خالی بگذارید تا موجودی تغییر نکند.' },
       { name: 'walletAdjustmentNote', label: 'دلیل تغییر اعتبار', type: 'textarea', wallet: true, hint: 'بین ۸ تا ۵۰۰ کاراکتر. در سوابق مالی کاربر ثبت و برای حسابرسی نگهداری می‌شود.' }
     ],
@@ -95,13 +96,17 @@ var adminResources = {
       if (typeof payload.username === 'string') payload.username = payload.username.trim().toLowerCase();
       if (typeof payload.email === 'string') payload.email = payload.email.trim().toLowerCase();
       if (typeof payload.mobile === 'string') payload.mobile = payload.mobile.trim();
+      if (typeof payload.password === 'string') {
+        const raw = payload.password;
+        if (!raw.trim()) delete payload.password;
+      }
       return payload;
     }
   },
   orders: {
     title: 'سفارش‌ها',
     endpoint: '/admin/orders',
-    columns: ['orderNumber', 'user', 'status', 'statusLabel', 'paymentStatus', 'shippingCost', 'finalAmount'],
+    columns: ['orderNumber', 'user', 'createdAt', 'status', 'statusLabel', 'paymentStatus', 'shippingCost', 'finalAmount'],
     fields: [
       { name: 'status', label: 'مرحله سفارش', type: 'select', options: [['pending', 'ثبت سفارش'], ['paid', 'تأیید پرداخت'], ['processing', 'آماده‌سازی'], ['shipped', 'تحویل به پست'], ['delivered', 'تحویل داده شده'], ['canceled', 'لغو شده'], ['refunded', 'مرجوع/بازگشت وجه'], ['custom', 'وضعیت دیگر']] },
       { name: 'statusLabel', label: 'متن وضعیت دیگر' },
@@ -111,7 +116,7 @@ var adminResources = {
       { name: 'note', label: 'یادداشت این تغییر وضعیت', type: 'textarea' }
     ],
     createDisabled: true,
-    deleteDisabled: true
+    deleteDisabled: false
   },
   shippingMethods: {
     title: 'روش‌های ارسال',
@@ -129,8 +134,7 @@ var adminResources = {
     endpoint: '/admin/campaigns',
     columns: ['utmCampaign', 'utmId', 'active', 'order'],
     fields: [
-      { name: 'poster', label: 'پوستر دسکتاپ', type: 'upload', required: true, hint: 'ابعاد پیشنهادی: ۱۹۲۰ × ۷۶۰ پیکسل؛ نسبت حدود ۲٫۵:۱. پوستر به‌طور کامل و بدون برش دیده می‌شود.' },
-      { name: 'mobilePoster', label: 'پوستر موبایل (اختیاری)', type: 'upload', hint: 'ابعاد پیشنهادی: ۹۰۰ × ۱۲۰۰ پیکسل؛ نسبت ۳:۴. تصویر کامل نمایش داده می‌شود.' },
+      { name: 'poster', label: 'تصویر بنر کمپین (موبایل و دسکتاپ)', type: 'upload', required: true, hint: 'ابعاد پیشنهادی: ۱۶۰۰×۶۴۰ پیکسل (افقی - نسبت ۵ به ۲) — سازگار با نمایش کامل در موبایل و دسکتاپ' },
       { name: 'link', label: 'لینک مقصد' },
       { name: 'startsAt', label: 'شروع نمایش', type: 'datetime-local' },
       { name: 'endsAt', label: 'پایان نمایش', type: 'datetime-local' },
@@ -186,6 +190,22 @@ async function admin() {
   }
 
   document.body.classList.remove('admin-locked');
+  document.body.classList.add('is-admin-page');
+
+  const syncAdminMobileHeaderOffset = () => {
+    const nav = document.querySelector('.nav');
+    if (!nav) return;
+    const height = Math.ceil(nav.getBoundingClientRect().height || 0);
+    if (height > 0) {
+      document.documentElement.style.setProperty('--admin-mobile-nav-height', `${height}px`);
+    }
+  };
+  syncAdminMobileHeaderOffset();
+  window.addEventListener('resize', syncAdminMobileHeaderOffset, { passive: true });
+  if (typeof ResizeObserver === 'function') {
+    const navEl = document.querySelector('.nav');
+    if (navEl) new ResizeObserver(syncAdminMobileHeaderOffset).observe(navEl);
+  }
 
   $$('.side a[href^="#"]').forEach((link) => {
     link.addEventListener('click', (event) => {
@@ -322,7 +342,7 @@ async function renderAdminDashboard() {
       <section class="card admin-stock-panel"><div class="section-title"><div><small>انبار</small><h2>موجودی کم</h2></div><a href="#products">مشاهده محصولات</a></div><div class="admin-stock-list">${lowStock.slice(0, 8).map((product) => `<div><span>${escapeHtml(product.title)}</span><b>${Number(product.stock || 0).toLocaleString('fa-IR')}</b></div>`).join('') || '<p class="muted">موجودی محصولات در محدوده مناسب است.</p>'}</div></section>
       <section class="card admin-stock-panel"><div class="section-title"><div><small>تقاضای پیدا نشده</small><h2>جست‌وجوهای بدون نتیجه</h2></div><a href="#products">بررسی محصولات</a></div><div class="admin-stock-list">${(stats.zeroResultSearches || []).map((search) => `<div><span>${escapeHtml(search.term)}</span><b>${Number(search.zeroResultCount || 0).toLocaleString('fa-IR')} بار</b></div>`).join('') || '<p class="muted">جست‌وجوی بدون نتیجه‌ای ثبت نشده است.</p>'}</div></section>
     </div>
-    <section class="card admin-recent-orders"><div class="section-title"><div><small>آخرین فعالیت فروش</small><h2>سفارش‌های تازه</h2></div><a class="btn ghost" href="#orders">مشاهده همه</a></div><div class="table-wrap"><table class="table"><thead><tr><th>شماره</th><th>مشتری</th><th>وضعیت</th><th>مبلغ</th><th></th></tr></thead><tbody>${recentOrders.map((order) => `<tr><td>${escapeHtml(order.orderNumber || '—')}</td><td>${escapeHtml(order.user?.fullName || 'کاربر')}</td><td>${escapeHtml(orderStatusLabel(order.status, order.statusLabel))}</td><td>${fmtHtml(order.finalAmount)}</td><td><button class="btn ghost" type="button" data-order-details="${order._id}">اطلاعات خرید</button></td></tr>`).join('') || '<tr><td colspan="5">هنوز سفارشی ثبت نشده است.</td></tr>'}</tbody></table></div></section>`;
+    <section class="card admin-recent-orders"><div class="section-title"><div><small>آخرین فعالیت فروش</small><h2>سفارش‌های تازه</h2></div><a class="btn ghost" href="#orders">مشاهده همه</a></div><div class="table-wrap admin-resource-table"><table class="table admin-std-table"><thead><tr><th data-col="orderNumber">شماره</th><th data-col="user">مشتری</th><th data-col="createdAt">تاریخ و ساعت ثبت</th><th data-col="status">وضعیت</th><th data-col="finalAmount">مبلغ</th><th data-col="actions">عملیات</th></tr></thead><tbody>${recentOrders.map((order) => `<tr><td data-col="orderNumber">${escapeHtml(order.orderNumber || '—')}</td><td data-col="user">${escapeHtml(order.user?.fullName || 'کاربر')}</td><td data-col="createdAt">${escapeHtml(faDate(order.createdAt, true))}</td><td data-col="status"><span class="status-pill is-${adminStateTone('status', order.status)}">${escapeHtml(orderStatusLabel(order.status, order.statusLabel))}</span></td><td data-col="finalAmount">${fmtHtml(order.finalAmount)}</td><td data-col="actions"><div class="table-actions"><button class="btn ghost" type="button" data-order-details="${order._id}">اطلاعات خرید</button></div></td></tr>`).join('') || '<tr><td colspan="6">هنوز سفارشی ثبت نشده است.</td></tr>'}</tbody></table></div></section>`;
   bindAdminExportButtons();
   $$('[data-order-details]').forEach((button) => button.addEventListener('click', () => openAdminOrderDetails(button.dataset.orderDetails)));
 }
@@ -374,11 +394,18 @@ async function renderAdminNotifications({ recordVisit = true } = {}) {
   const notifications = await api(recordVisit ? '/notifications/visit' : '/notifications', recordVisit ? { method: 'PATCH' } : {}).catch((error) => ({ error: error.message }));
   if (notifications.error) { $('#admin').innerHTML = `<div class="card">${escapeHtml(notifications.error)}</div>`; return; }
   refreshNotificationIndicator(currentAuth.user, { items: notifications });
-  $('#admin').innerHTML = `<section class="card panel-section"><div class="section-title"><div><span class="panel-eyebrow">رویدادهای فروشگاه</span><h2>اعلان‌ها</h2></div><div class="notification-actions"><button class="btn danger ghost" type="button" data-admin-notifications-delete ${notifications.length ? '' : 'disabled'}>حذف اعلان‌ها</button><button class="btn ghost" type="button" data-admin-notifications-read ${notifications.length ? '' : 'disabled'}>خواندن همه</button></div></div><div class="notification-stack">${notifications.map((item) => `<div class="notification-row"><button type="button" class="notification-card notification-card-action ${item.readAt ? '' : 'is-unread'}" data-notification-id="${escapeHtml(item._id)}" data-notification-resource="${escapeHtml(item.resourceType || '')}" data-notification-resource-id="${escapeHtml(item.resourceId || '')}" data-notification-url="${escapeHtml(item.actionUrl || '')}"><b>${escapeHtml(item.title)}</b><p>${escapeHtml(item.message)}</p><small>${faDate(item.createdAt, true)}</small></button><button type="button" class="notification-expand" data-notification-expand hidden>نمایش کامل</button></div>`).join('') || '<p class="muted">اعلان جدیدی وجود ندارد.</p>'}</div></section>`;
+  $('#admin').innerHTML = `<section class="card panel-section"><div class="section-title"><div><span class="panel-eyebrow">رویدادهای فروشگاه</span><h2>اعلان‌ها</h2></div><div class="notification-actions"><button class="btn danger ghost" type="button" data-admin-notifications-delete ${notifications.length ? '' : 'disabled'}>حذف اعلان‌ها</button><button class="btn ghost" type="button" data-admin-notifications-read ${notifications.length ? '' : 'disabled'}>خواندن همه</button></div></div><div class="notification-stack">${notifications.map((item) => `<div class="notification-row"><button type="button" class="notification-card notification-card-action ${item.readAt ? '' : 'is-unread'}" data-notification-id="${escapeHtml(item._id)}" data-notification-resource="${escapeHtml(item.resourceType || '')}" data-notification-resource-id="${escapeHtml(item.resourceId || '')}" data-notification-url="${escapeHtml(item.actionUrl || '')}"><b>${escapeHtml(item.title)}</b><p>${escapeHtml(item.message)}</p>${item.resourceType === 'security_ban' && item.actionUrl ? '<span class="status-pill is-stop" style="margin-top:6px;display:inline-flex">بررسی و رفع بن دستگاه</span>' : ''}<small>${faDate(item.createdAt, true)}</small></button><button type="button" class="notification-expand" data-notification-expand hidden>نمایش کامل</button></div>`).join('') || '<p class="muted">اعلان جدیدی وجود ندارد.</p>'}</div></section>`;
   // Same clamp, same way out of it, as the customer panel.
   bindNotificationExpanders?.();
   $$('[data-notification-id]').forEach((button) => button.addEventListener('click', async () => {
     await api(`/notifications/${button.dataset.notificationId}/read`, { method: 'PATCH' }).catch(() => null);
+    if (button.dataset.notificationResource === 'security_ban' && button.dataset.notificationUrl) {
+      const target = clientNavigationTarget(button.dataset.notificationUrl);
+      if (target) {
+        location.href = target;
+        return;
+      }
+    }
     if (button.dataset.notificationResource === 'order' && button.dataset.notificationResourceId) {
       location.hash = '#orders';
       await renderAdminResource('orders', adminResources.orders);
@@ -572,17 +599,70 @@ async function renderSiteSettings() {
   ];
   const announcementBars = Array.isArray(settings.announcementBars) ? settings.announcementBars : [];
   const company = settings.companyProfile && typeof settings.companyProfile === 'object' ? settings.companyProfile : {};
-  $('#admin').innerHTML = `<section class="card panel-section settings-panel"><div class="panel-section-intro"><div><span class="panel-eyebrow">کنترل سایت</span><h2>تنظیمات مدیر و سایت</h2></div></div><form id="siteSettingsForm" class="list settings-form">
-    <div class="site-setting-card"><h3>اطلاعات مدیر فعلی</h3><div class="settings-grid"><label>نام و نام خانوادگی<input class="input" name="adminFullName" value="${escapeHtml(profile.fullName || '')}" required></label><label>ایمیل<input class="input" name="adminEmail" type="email" value="${escapeHtml(profile.email || '')}"></label><label>شماره موبایل<input class="input" name="adminMobile" inputmode="tel" value="${escapeHtml(profile.mobile || '')}"></label></div></div>
-    <div class="site-setting-card"><h3>رنگ ظاهری پنل و سایت</h3><div class="theme-picker"><label class="theme-choice forest"><input type="radio" name="adminAppearanceTheme" value="forest" ${theme === 'forest' ? 'checked' : ''}><span></span><b>سبز</b></label><label class="theme-choice ocean"><input type="radio" name="adminAppearanceTheme" value="ocean" ${theme === 'ocean' ? 'checked' : ''}><span></span><b>آبی</b></label><label class="theme-choice plum"><input type="radio" name="adminAppearanceTheme" value="plum" ${theme === 'plum' ? 'checked' : ''}><span></span><b>بنفش</b></label></div></div>
-    <div class="site-setting-card"><h3>اعلان‌های پاپ‌آپ</h3><div class="toast-category-grid">${toastOptions.map(([value, label]) => `<label class="check-row"><input type="checkbox" name="adminToastCategory" value="${value}" ${toastCategories.includes(value) ? 'checked' : ''}> ${label}</label>`).join('')}</div></div>
-    <div class="site-setting-card"><label class="check-row"><input type="checkbox" name="maintenanceEnabled" ${settings.maintenance?.enabled ? 'checked' : ''}> فعال‌سازی حالت به‌روزرسانی</label><p class="muted">در این حالت فروشگاه برای کاربران بسته می‌شود و فقط ادمین واردشده به سایت و پنل دسترسی دارد.</p><textarea class="input" name="maintenanceMessage" rows="3" placeholder="پیامی که کاربران در صفحه به‌روزرسانی می‌بینند">${escapeHtml(settings.maintenance?.message || '')}</textarea></div>
-    ${announcementManagerMarkup(announcementBars)}
-    <div class="site-setting-card"><h3>آدرس شرکت</h3><p class="muted">این اطلاعات روی فاکتور مشتری و برگه بسته‌بندی چاپ می‌شود.</p><div class="settings-grid"><label>کد پستی<input class="input" name="companyPostalCode" inputmode="numeric" dir="ltr" maxlength="10" value="${escapeHtml(company.postalCode || '')}"><small class="muted">۱۰ رقم</small></label><label>شماره تلفن<input class="input" name="companyPhone" inputmode="tel" dir="ltr" maxlength="40" value="${escapeHtml(company.phone || '')}"><small class="muted">مثال: ۰۲۱-۱۲۳۴۵۶۷۸</small></label></div><label>نشانی کامل شرکت<textarea class="input" name="companyAddress" rows="3" maxlength="300" placeholder="استان، شهر، خیابان، پلاک و واحد">${escapeHtml(company.address || '')}</textarea></label></div>
-    <div class="site-setting-card"><div class="settings-grid"><label>ارسال رایگان از این مبلغ<input class="input" name="freeShippingMinimum" type="number" min="0" value="${Number(settings.freeShippingMinimum ?? 1500000)}"><small class="muted">مبلغ به تومان</small></label><label>هشدار موجودی کمتر از<input class="input" name="lowStockThreshold" type="number" min="1" max="1000" value="${Number(settings.lowStockThreshold ?? 5)}"><small class="muted">در داشبورد مدیر نمایش داده می‌شود</small></label></div></div>
-    <div class="settings-grid"><label class="check-row"><input type="checkbox" name="checkoutEnabled" ${settings.checkoutEnabled !== false ? 'checked' : ''}> ثبت سفارش فعال باشد</label><label class="check-row"><input type="checkbox" name="supportEnabled" ${settings.supportEnabled !== false ? 'checked' : ''}> پشتیبانی فعال باشد</label></div><div class="settings-save-row"><span class="autosave-indicator" aria-hidden="true">●</span><p id="siteSettingsFeedback" class="settings-feedback" role="status" aria-live="polite">همه تغییرها خودکار ذخیره می‌شوند</p></div></form>
-    <div class="site-setting-card">${panelInstallButtonMarkup()}</div>
-    <div class="site-setting-card danger-zone"><h3>حذف دیتابیس سایت</h3><p class="muted">با این کار همه اطلاعات فروشگاه برای همیشه پاک می‌شود و فقط حساب مدیر فعلی باقی می‌ماند. این کار برگشت‌پذیر نیست.</p><button class="btn danger" type="button" data-database-wipe>حذف دیتابیس سایت</button></div></section>`;
+  $('#admin').innerHTML = `<section class="card panel-section settings-panel settings-overhaul admin-settings-overhaul">
+    <div class="panel-section-intro settings-head-bar">
+      <div><span class="panel-eyebrow">کنترل سایت</span><h2>تنظیمات مدیر و سایت</h2></div>
+      <div class="settings-save-row settings-save-row--compact"><span class="autosave-indicator" aria-hidden="true">●</span><p id="siteSettingsFeedback" class="settings-feedback" role="status" aria-live="polite">همه تغییرها خودکار ذخیره می‌شوند</p></div>
+    </div>
+    <form id="siteSettingsForm" class="settings-form admin-settings-form">
+      <div class="settings-bento-grid admin-settings-bento">
+        <div class="site-setting-card settings-compact-card">
+          <div class="settings-card-head"><span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span><div><h3>اطلاعات مدیر فعلی</h3><small>مشخصات تماس حساب مدیریت</small></div></div>
+          <div class="settings-grid settings-grid--compact">
+            <label class="settings-span-full">نام و نام خانوادگی<input class="input" name="adminFullName" value="${escapeHtml(profile.fullName || '')}" required></label>
+            <label>ایمیل<input class="input" name="adminEmail" type="email" dir="ltr" value="${escapeHtml(profile.email || '')}"></label>
+            <label>شماره موبایل<input class="input" name="adminMobile" inputmode="tel" dir="ltr" value="${escapeHtml(profile.mobile || '')}"></label>
+          </div>
+        </div>
+
+        <div class="site-setting-card settings-compact-card">
+          <div class="settings-card-head"><span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4.5A4.5 4.5 0 0 0 12 3Z"/></svg></span><div><h3>ظاهر و دسترسی‌های فروشگاه</h3><small>تم رنگی، وضعیت ثبت سفارش و پشتیبانی</small></div></div>
+          <div class="theme-picker theme-picker--compact"><label class="theme-choice forest"><input type="radio" name="adminAppearanceTheme" value="forest" ${theme === 'forest' ? 'checked' : ''}><span></span><b>سبز</b></label><label class="theme-choice ocean"><input type="radio" name="adminAppearanceTheme" value="ocean" ${theme === 'ocean' ? 'checked' : ''}><span></span><b>آبی</b></label><label class="theme-choice plum"><input type="radio" name="adminAppearanceTheme" value="plum" ${theme === 'plum' ? 'checked' : ''}><span></span><b>بنفش</b></label></div>
+          <div class="settings-toggles-row">
+            <label class="check-row settings-switch-row"><input type="checkbox" name="checkoutEnabled" ${settings.checkoutEnabled !== false ? 'checked' : ''}><span>ثبت سفارش فعال باشد</span></label>
+            <label class="check-row settings-switch-row"><input type="checkbox" name="supportEnabled" ${settings.supportEnabled !== false ? 'checked' : ''}><span>پشتیبانی فعال باشد</span></label>
+          </div>
+        </div>
+
+        <div class="site-setting-card settings-compact-card">
+          <div class="settings-card-head"><span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="9"/></svg></span><div><h3>آستانه‌های فروش و انبار</h3><small>ارسال رایگان و هشدار موجودی کم</small></div></div>
+          <div class="settings-grid settings-grid--compact">
+            <label>ارسال رایگان از (تومان)<input class="input" name="freeShippingMinimum" type="number" min="0" dir="ltr" value="${Number(settings.freeShippingMinimum ?? 1500000)}"></label>
+            <label>هشدار موجودی کمتر از<input class="input" name="lowStockThreshold" type="number" min="1" max="1000" dir="ltr" value="${Number(settings.lowStockThreshold ?? 5)}"></label>
+          </div>
+        </div>
+
+        <div class="site-setting-card settings-compact-card">
+          <div class="settings-card-head"><span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10.3 3.9 2.8 17a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg></span><div><h3>حالت به‌روزرسانی سایت</h3><small>بستن موقت فروشگاه برای کاربران غیرمدیر</small></div></div>
+          <label class="check-row settings-switch-row"><input type="checkbox" name="maintenanceEnabled" ${settings.maintenance?.enabled ? 'checked' : ''}><span>فعال‌سازی حالت به‌روزرسانی</span></label>
+          <textarea class="input" name="maintenanceMessage" rows="2" placeholder="پیامی که کاربران در صفحه به‌روزرسانی می‌بینند">${escapeHtml(settings.maintenance?.message || '')}</textarea>
+        </div>
+
+        <div class="site-setting-card settings-compact-card">
+          <div class="settings-card-head"><span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span><div><h3>اعلان‌های پاپ‌آپ مدیر</h3><small>دسته‌هایی که روی صفحه اطلاع داده می‌شوند</small></div></div>
+          <div class="toast-category-grid toast-category-grid--compact">${toastOptions.map(([value, label]) => `<label class="check-row"><input type="checkbox" name="adminToastCategory" value="${value}" ${toastCategories.includes(value) ? 'checked' : ''}> ${label}</label>`).join('')}</div>
+        </div>
+
+        <div class="site-setting-card settings-compact-card">
+          <div class="settings-card-head"><span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/></svg></span><div><h3>آدرس شرکت</h3><small>چاپ روی فاکتور مشتری و برگه بسته‌بندی</small></div></div>
+          <div class="settings-grid settings-grid--compact">
+            <label>کد پستی (۱۰ رقم)<input class="input" name="companyPostalCode" inputmode="numeric" dir="ltr" maxlength="10" value="${escapeHtml(company.postalCode || '')}"></label>
+            <label>شماره تلفن<input class="input" name="companyPhone" inputmode="tel" dir="ltr" maxlength="40" placeholder="021-12345678" value="${escapeHtml(company.phone || '')}"></label>
+            <label class="settings-span-full">نشانی کامل شرکت<textarea class="input" name="companyAddress" rows="2" maxlength="300" placeholder="استان، شهر، خیابان، پلاک و واحد">${escapeHtml(company.address || '')}</textarea></label>
+          </div>
+        </div>
+
+        <div class="settings-compact-card--wide">${announcementManagerMarkup(announcementBars)}</div>
+      </div>
+    </form>
+    <div class="settings-footer-split">
+      <div class="site-setting-card settings-compact-card">${panelInstallButtonMarkup()}</div>
+      <div class="site-setting-card settings-compact-card danger-zone">
+        <div class="settings-card-head"><span class="settings-card-icon settings-card-icon--danger" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg></span><div><h3>حذف دیتابیس سایت</h3><small>پاک‌سازی کامل فروشگاه به‌جز حساب مدیر فعلی (غیرقابل بازگشت)</small></div></div>
+        <button class="btn danger" type="button" data-database-wipe>حذف دیتابیس سایت</button>
+      </div>
+    </div>
+  </section>`;
   const settingsForm = $('#siteSettingsForm');
   const announcementManager = bindAnnouncementManager(settingsForm, announcementBars);
   settingsForm?.querySelectorAll('[name="adminAppearanceTheme"]').forEach((input) => input.addEventListener('change', () => applyAppearanceTheme(input.value)));
@@ -786,7 +866,7 @@ function broadcastSegmentMarkup() {
   return `<details class="broadcast-segment-box"><summary>انتخاب گروه گیرندگان</summary><div class="broadcast-segment-grid">
     <label>منبع<select name="source"><option value="all">همه</option><option value="account">حساب‌های کاربری</option><option value="newsletter">اعضای خبرنامه</option></select></label>
     <label>سابقه خرید<select name="purchase"><option value="all">همه</option><option value="purchased">دارای خرید موفق</option><option value="neverPurchased">بدون خرید موفق</option></select></label>
-    <label>شهر<input class="input" name="city" maxlength="80" placeholder="همه شهرها"></label>
+    <div class="broadcast-field"><span class="broadcast-field-label">شهر</span><div data-iran-city-filter data-field-name="city"></div></div>
     <label>سلیقه عطری<select name="interest"><option value="all">همه سلیقه‌ها</option><option value="fresh">خنک و تازه</option><option value="sweet">شیرین</option><option value="warm">گرم</option><option value="woody">چوبی</option><option value="floral">گلی</option><option value="citrus">مرکباتی</option><option value="spicy">ادویه‌ای</option><option value="aquatic">دریایی</option><option value="leather">چرمی</option><option value="gourmand">گورماند</option></select></label>
     <label class="check-row broadcast-verified"><input type="checkbox" name="verifiedOnly"> فقط راه تماس تأییدشده</label>
   </div></details>`;
@@ -819,6 +899,7 @@ function renderBroadcastCenter() {
         </form>
       </div>
     </section>`;
+  window.ChavilIranLocations?.mountAll($('#admin'));
   $$('[data-broadcast-form]').forEach((form) => form.addEventListener('submit', previewBroadcast));
   $$('[data-broadcast-recipients]').forEach((button) => button.addEventListener('click', () => openBroadcastRecipients(button.dataset.broadcastRecipients, button.closest('form'))));
 }
@@ -879,18 +960,24 @@ function specialBatchHint() {
 
 /* ---- the toolbar box ----------------------------------------------------- */
 
-/** The titled box between «افزودن» and «دریافت خروجی اکسل». */
-function specialDiscountToolbox() {
+/** The slim special-discount bar rendered below the products resource header. */
+function specialDiscountToolbox(hasLiveSpecial = false) {
   return `<div class="special-discount-box">
-    <span class="special-discount-title">تخفیف ویژه</span>
+    <div class="special-discount-lead">
+      <span class="special-discount-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"></path><circle cx="7" cy="7" r="1.5" fill="currentColor"></circle></svg>
+      </span>
+      <span class="special-discount-title">تخفیف ویژه</span>
+      <small class="special-discount-hint" data-special-hint aria-live="polite">${specialBatchHint()}</small>
+    </div>
     <div class="special-discount-controls">
       <label class="special-discount-duration">
-        <span>مدت به دقیقه</span>
+        <span>مدت (دقیقه)</span>
         <input class="input" type="number" inputmode="numeric" min="1" max="43200" placeholder="۶۰" data-special-minutes>
       </label>
       <button class="btn" type="button" data-special-activate>فعال‌سازی</button>
+      ${hasLiveSpecial ? '<button class="btn ghost special-discount-clear" type="button" data-special-clear>لغو تخفیف‌ها</button>' : ''}
     </div>
-    <small class="special-discount-hint" data-special-hint aria-live="polite">${specialBatchHint()}</small>
   </div>`;
 }
 
@@ -976,6 +1063,14 @@ function bindSpecialDiscountBatch() {
     });
   });
 
+  const refreshProductsList = async () => {
+    if ($('#admin')) {
+      await renderAdminResource('products', adminResources.products, { forceRefresh: true }).catch(() => {});
+    } else if (typeof renderManagerResource === 'function' && $('#managerWorkspace')) {
+      await renderManagerResource('products').catch(() => {});
+    }
+  };
+
   const minutes = $('[data-special-minutes]');
   $('[data-special-activate]')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
@@ -1000,7 +1095,23 @@ function bindSpecialDiscountBatch() {
       if (minutes) minutes.value = '';
       // The storefront is holding prices worked out before this existed.
       invalidateApiCache(['catalog', 'content']);
-      await renderAdminResource('products', adminResources.products, { forceRefresh: true }).catch(() => {});
+      await refreshProductsList();
+    } catch (error) {
+      toast(error.message);
+      setButtonBusy(button, false);
+    }
+  });
+
+  $('[data-special-clear]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    if (!await prettyConfirm('لغو تخفیف‌های ویژه', 'همهٔ تخفیف‌های ویژهٔ فعال در فروشگاه بلافاصله غیرفعال شوند؟', 'لغو تخفیف‌ها')) return;
+    setButtonBusy(button, true, 'در حال لغو…');
+    try {
+      const result = await api('/admin/products/special-discount', { method: 'PATCH', body: { clear: true } });
+      toast(result.message);
+      writeSpecialBatch({});
+      invalidateApiCache(['catalog', 'content']);
+      await refreshProductsList();
     } catch (error) {
       toast(error.message);
       setButtonBusy(button, false);
@@ -1117,16 +1228,17 @@ async function renderAdminResource(key, resource, { forceRefresh = false } = {})
   // What the list shows can be narrower than what was fetched; `rows` stays
   // whole so the editor behind the table still sees everything.
   const listed = resource.listRows ? resource.listRows(rows) : rows;
+  const hasLiveSpecial = key === 'products' && rows.some((item) => specialDiscountMinutesLeft(item) > 0);
   $('#admin').innerHTML = `
     <section class="card admin-resource-head">
       <div class="section-title">
         <div><span class="panel-eyebrow">مدیریت فروشگاه</span><h2>${resource.title}</h2><small class="admin-result-count">${listed.length.toLocaleString('fa-IR')} مورد</small></div>
         <div class="admin-resource-actions">
           ${resource.createDisabled ? '' : `<button class="btn" type="button" data-admin-create="${key}">افزودن</button>`}
-          ${key === 'products' ? specialDiscountToolbox() : ''}
           ${['orders', 'products'].includes(key) ? `<button class="btn ghost" type="button" data-admin-export="/admin/exports/${key}.xls">دریافت خروجی اکسل</button>` : ''}
         </div>
       </div>
+      ${key === 'products' ? specialDiscountToolbox(hasLiveSpecial) : ''}
       <form class="admin-resource-search" data-admin-search="${key}">
         <label><span>جست‌وجو در ${resource.title}</span><input class="input" name="search" placeholder="نام، شناسه یا عبارت موردنظر"></label>
         ${key === 'orders' ? `<label><span>وضعیت سفارش</span><select class="input" name="status"><option value="">همه وضعیت‌ها</option><option value="pending">ثبت سفارش</option><option value="paid">تأیید پرداخت</option><option value="processing">آماده‌سازی</option><option value="shipped">تحویل به پست</option><option value="delivered">تحویل داده شده</option><option value="canceled">لغو شده</option><option value="refunded">مرجوع/بازگشت وجه</option><option value="custom">وضعیت دیگر</option></select></label>` : ''}
@@ -1179,23 +1291,23 @@ function renderAdminTable(key, resource, rows, dataRows = rows) {
   }
 
   return `
-    <table class="table">
+    <table class="table admin-std-table">
       <thead>
         <tr>
-          ${resource.columns.map((column) => `<th>${adminColumnLabel(column)}</th>`).join('')}
-          <th>عملیات</th>
+          ${resource.columns.map((column) => `<th data-col="${escapeHtml(column)}">${adminColumnLabel(column)}</th>`).join('')}
+          <th data-col="actions">عملیات</th>
         </tr>
       </thead>
       <tbody>
         ${rows.map((item) => `
           <tr>
-            ${resource.columns.map((column) => `<td data-label="${escapeHtml(adminColumnLabel(column))}">${adminCellHtml(item[column], column, item)}</td>`).join('')}
-            <td data-label="عملیات"><div class="table-actions">
+            ${resource.columns.map((column) => `<td data-col="${escapeHtml(column)}" data-label="${escapeHtml(adminColumnLabel(column))}">${adminCellHtml(item[column], column, item)}</td>`).join('')}
+            <td data-col="actions" data-label="عملیات"><div class="table-actions">
               ${key === 'orders' ? `<button class="btn" type="button" data-order-details="${item._id}">اطلاعات خرید</button>` : ''}
               ${key === 'orders' ? '' : `<button class="btn ghost" type="button" data-admin-edit="${key}" data-id="${item._id}">ویرایش</button>`}
               ${key === 'products' ? specialDiscountCell(item) : ''}
               ${key === 'users' && currentAuth.user?.role === 'admin' ? `<button class="btn ghost" type="button" data-user-notification="${item._id}" data-user-name="${escapeHtml(item.fullName || item.username || 'کاربر')}">ارسال اعلان</button>` : ''}
-              ${resource.deleteDisabled ? '' : `<button class="btn ghost" type="button" data-admin-delete="${key}" data-id="${item._id}">حذف</button>`}
+              ${resource.deleteDisabled || (key === 'orders' && currentAuth.user?.role !== 'admin') ? '' : `<button class="btn ghost ${key === 'orders' ? 'is-danger' : ''}" type="button" data-admin-delete="${key}" data-id="${item._id}">حذف</button>`}
             </div></td>
           </tr>
         `).join('')}
@@ -1269,20 +1381,55 @@ function renderAdminTicketCards(key, rows) {
         <button class="chat-send" aria-label="ارسال پاسخ" title="ارسال پاسخ"><svg class="ticket-icon-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"></path><path d="m6.5 10.5 5.5-5.5 5.5 5.5"></path></svg><b>ارسال</b></button>
       </form>`;
 
+  const selectedBan = selected.banContext && (selected.banContext.banKey || selected.banContext.banId || selected.banContext.deviceHash)
+    ? selected.banContext
+    : null;
+  const selectedBanActive = Boolean(selectedBan && selectedBan.isCurrentlyBanned === true);
+  const selectedBanLiveStatus = selectedBan?.liveStatus || (selectedBanActive ? 'active' : 'lifted');
+  const adminPanelBase = String(currentAuth.user?.managementPath || '').replace(/\/+$/, '');
+  const selectedBanUnbanUrl = selectedBan?.banKey && currentAuth.user?.role === 'admin' && adminPanelBase
+    ? `${adminPanelBase}/device-bans/${encodeURIComponent(selectedBan.banKey)}/unban`
+    : '';
+  const bannedTicketBar = selectedBan
+    ? (selectedBanActive
+      ? `<div class="ticket-ban-status-bar is-active" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;background:#fef2f2;border-bottom:1px solid #fecaca">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+            <span class="status-pill is-stop">ارسال شده از دستگاه بن‌شده (فعال)</span>
+            <small style="color:#7f1d1d">${selectedBan.isPermanent ? 'بن دائمی' : `بن ۲۴ ساعته · نوبت ${Number(selectedBan.strikeNumber || 1).toLocaleString('fa-IR')} از ۳`}${selectedBan.reasonLabel || selectedBan.reason ? ` · ${escapeHtml(selectedBan.reasonLabel || selectedBan.reason)}` : ''}</small>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+            ${currentAuth.user?.role === 'admin' && selectedBan.banKey ? `<button class="btn" type="button" data-ticket-unban-key="${escapeHtml(selectedBan.banKey)}" style="padding:7px 14px;font-size:.82rem">رفع بن فوری دستگاه</button>` : ''}
+            ${selectedBanUnbanUrl ? `<a class="btn ghost" href="${escapeHtml(selectedBanUnbanUrl)}" style="padding:7px 12px;font-size:.82rem">بررسی جزئیات</a>` : ''}
+          </div>
+        </div>`
+      : `<div class="ticket-ban-status-bar is-resolved" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;background:#ecfdf5;border-bottom:1px solid #a7f3d0">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+            <span class="status-pill is-ok">${selectedBanLiveStatus === 'reset' ? 'سابقه بن این دستگاه صفر شده است' : selectedBanLiveStatus === 'expired' ? 'محدودیت ۲۴ ساعته دستگاه منقضی شده' : 'ارسال شده از دستگاه بن‌شده — رفع بن شده'}</span>
+            <small style="color:#065f46">این تیکت هنگام محدودیت ثبت شده بود، اما دستگاه در حال حاضر در وضعیت عادی (فعال) است.</small>
+          </div>
+        </div>`)
+    : '';
+
   return `<div class="admin-ticket-shell">
     <aside class="admin-ticket-list-panel">
       <header><div><b>گفت‌وگوها</b><small>آخرین تیکت‌های پشتیبانی</small></div><span>${rows.length.toLocaleString('fa-IR')}</span></header>
       <div class="admin-ticket-list">${rows.map((item) => {
         const status = item.status || 'open';
+        const hasBanContext = Boolean(item.banContext && (item.banContext.banKey || item.banContext.banId || item.banContext.deviceHash));
+        const activeBanned = Boolean(hasBanContext && item.banContext.isCurrentlyBanned === true);
+        const banListTag = activeBanned
+          ? ' · دستگاه بن‌شده'
+          : (hasBanContext ? ' · رفع بن شده' : '');
         return `<button class="admin-ticket-list-item ${item._id === selected._id ? 'active' : ''}" type="button" data-ticket-select="${escapeHtml(item._id)}">
           <span class="admin-ticket-item-head"><b>${escapeHtml(item.subject)}</b><i class="ticket-status ticket-status-${status}">${supportTicketStatusLabel(status)}</i></span>
-          <small>${escapeHtml(item.user?.fullName || item.guestName || 'کاربر مهمان')} · ${item.user ? (isOnlineUser(item.user) ? 'آنلاین' : 'آفلاین') : 'مهمان'}</small>
+          <small>${escapeHtml(item.user?.fullName || item.guestName || 'کاربر مهمان')} · ${item.user ? (isOnlineUser(item.user) ? 'آنلاین' : 'آفلاین') : 'مهمان'}${banListTag}</small>
           <time>${faDate(item.updatedAt || item.createdAt, true)}</time>
         </button>`;
       }).join('')}</div>
     </aside>
     <section class="support-chat admin-ticket-detail ${selectedClosed ? 'is-closed' : ''}">
       ${removedByUser ? '<div class="ticket-closure-notice" role="status">تیکت توسط کاربر حذف شده</div>' : ''}
+      ${bannedTicketBar}
       <header class="support-chat-header">
         <div>
           <span class="support-orb ${online ? 'is-online' : 'is-offline'}"></span>
@@ -1323,6 +1470,27 @@ function bindAdminResourceActions(key, resource) {
   });
   $$('[data-user-notification]').forEach((button) => {
     button.addEventListener('click', () => openUserNotification(button.dataset.userNotification, button.dataset.userName));
+  });
+  $$('[data-ticket-unban-key]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const banKey = button.dataset.ticketUnbanKey;
+      if (!banKey) return;
+      const ok = await prettyConfirm(
+        'رفع بن دستگاه',
+        'محدودیت سخت‌افزاری این دستگاه برداشته شود و دسترسی کاربر به حالت عادی بازگردد؟',
+        'تأیید رفع بن'
+      );
+      if (!ok) return;
+      setButtonBusy(button, true, 'در حال رفع بن…');
+      try {
+        const result = await api(`/admin/device-bans/${encodeURIComponent(banKey)}/unban`, { method: 'POST', body: {} });
+        toast(result.message || 'محدودیت دستگاه با موفقیت رفع شد');
+        await renderAdminResource('tickets', adminResources.tickets, { forceRefresh: true });
+      } catch (error) {
+        setButtonBusy(button, false);
+        toast(error.message);
+      }
+    });
   });
   $$('[data-order-details]').forEach((button) => {
     button.addEventListener('click', () => openAdminOrderDetails(button.dataset.orderDetails));
@@ -1399,7 +1567,7 @@ function renderAdminEditor(key, resource, item = null) {
   editor.innerHTML = `
     <form class="card list" id="adminEditForm">
       <h3>${item ? 'ویرایش' : 'افزودن'} ${resource.title}</h3>
-      ${resource.fields.map((field) => adminField(field, item)).join('')}
+      ${resource.fields.map((field) => adminField(field, item, key)).join('')}
       <div class="row">
         <button class="btn" type="submit">ذخیره</button>
         <button class="btn ghost" type="button" data-admin-cancel>انصراف</button>
@@ -1410,11 +1578,14 @@ function renderAdminEditor(key, resource, item = null) {
   bindRichTextToolbar(editor);
   bindAdminUploads(editor);
   bindAdminVolumeEditors(editor);
+  bindAdminBoxEditors(editor);
   bindCategoryBranchEditors(editor);
   bindJalaliDatePickers(editor);
   bindCampaignUtmAssistant(editor, key, item);
   bindCampaignExperimentAssistant(editor, key);
+  bindUserDeviceBanSection(editor, key, item);
   bindWalletCreditSection(editor, key, item);
+  bindAdminPasswordToggles(editor);
   const dynamicSelectHydration = hydrateDynamicSelects(editor);
   const editForm = $('#adminEditForm');
   if (item && editForm) {
@@ -1538,6 +1709,96 @@ function bindWalletCreditSection(scope, key, item) {
   };
   amount?.addEventListener('input', sync);
   sync();
+}
+
+function bindUserDeviceBanSection(scope, key, item) {
+  if (key !== 'users' || !item) return;
+  const form = scope.querySelector('#adminEditForm');
+  if (!form || form.dataset.deviceBanSectionBound) return;
+  form.dataset.deviceBanSectionBound = 'true';
+
+  const roleSelect = form.querySelector('select[name="role"]');
+  const statusSelect = form.querySelector('select[name="status"]');
+  const isSelf = String(item._id) === String(currentAuth.user?._id || '');
+
+  // Dynamically enforce Admin protection if role is toggled to 'admin'
+  const syncAdminStatusOptions = () => {
+    if (!statusSelect) return;
+    const isAdminTarget = isSelf || item.role === 'admin' || roleSelect?.value === 'admin';
+    const hwOption = statusSelect.querySelector('option[value="hardware_banned"]');
+    if (isAdminTarget) {
+      if (statusSelect.value === 'hardware_banned') statusSelect.value = 'active';
+      if (hwOption) hwOption.remove();
+    } else if (!hwOption) {
+      const inactiveOpt = statusSelect.querySelector('option[value="inactive"]');
+      const opt = document.createElement('option');
+      opt.value = 'hardware_banned';
+      opt.textContent = 'بن سخت‌افزاری';
+      if (inactiveOpt) statusSelect.insertBefore(opt, inactiveOpt);
+      else statusSelect.appendChild(opt);
+    }
+  };
+  roleSelect?.addEventListener('change', syncAdminStatusOptions);
+  syncAdminStatusOptions();
+
+  if (currentAuth.user?.role !== 'admin' || item.role === 'admin' || isSelf) return;
+
+  const statusWrap = statusSelect?.closest('.admin-plain-field') || statusSelect;
+  if (!statusWrap) return;
+
+  const banCount = Math.max(0, Number(item.banCount || 0));
+  const isBannedNow = Boolean(item.hardwareBanActive || item.status === 'hardware_banned');
+  const isPermanent = Boolean(item.hardwareBanPermanent);
+  const statusBadge = isBannedNow
+    ? `<span class="status-pill is-stop">${isPermanent ? 'بن سخت‌افزاری (دائمی)' : 'بن سخت‌افزاری (۲۴ ساعته)'}</span>`
+    : '<span class="status-pill is-ok">عادی (بدون بن فعال)</span>';
+  const hasAnythingToReset = banCount > 0 || isBannedNow;
+
+  statusWrap.insertAdjacentHTML('afterend', `
+    <section class="admin-device-ban-card" data-user-device-ban-card style="border:1px solid #e2e8f0;border-radius:14px;padding:14px 16px;background:#f8fafc;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+          <b style="font-size:.9rem;color:#0f172a">وضعیت و سابقه دیوایس بن</b>
+          <span data-device-ban-badge>${statusBadge}</span>
+        </div>
+        <small class="muted" data-device-ban-counter>سابقه دیوایس بن: <b>${banCount.toLocaleString('fa-IR')} از ۳</b>${banCount >= 4 ? ' (آستانه دائمی)' : ''}</small>
+      </div>
+      <button class="btn ghost" type="button" data-user-reset-device-bans="${escapeHtml(item._id)}" ${hasAnythingToReset ? '' : 'disabled'}>صفر کردن دیوایس بن‌ها</button>
+    </section>
+  `);
+
+  const resetBtn = form.querySelector('[data-user-reset-device-bans]');
+  resetBtn?.addEventListener('click', async () => {
+    const approved = await prettyConfirm(
+      'صفر کردن دیوایس بن‌ها',
+      `تمام بن‌های سخت‌افزاری فعال و سابقه دیوایس بن کاربر «${item.fullName || item.username || 'کاربر'}» به‌طور کامل صفر شود و وضعیت حساب به «فعال» بازگردد؟`,
+      'تأیید و صفر کردن'
+    );
+    if (!approved) return;
+    setButtonBusy(resetBtn, true, 'در حال صفر کردن…');
+    try {
+      const result = await api(`/admin/users/${encodeURIComponent(item._id)}/reset-device-bans`, {
+        method: 'POST',
+        body: {}
+      });
+      toast(result.message || 'سابقه دیوایس بن کاربر صفر شد.');
+      const updatedUser = result.user || {
+        ...item,
+        status: 'active',
+        banCount: 0,
+        hardwareBanActive: false,
+        hardwareBanPermanent: false,
+        hardwareBanUntil: null,
+        activeDeviceBanKey: ''
+      };
+      await renderAdminResource('users', adminResources.users, { forceRefresh: true });
+      const freshItem = adminData('users').find((entry) => String(entry._id) === String(item._id)) || updatedUser;
+      renderAdminEditor('users', adminResources.users, freshItem);
+    } catch (error) {
+      setButtonBusy(resetBtn, false);
+      toast(error.message);
+    }
+  });
 }
 
 function bindCampaignExperimentAssistant(scope, key) {
@@ -1684,7 +1945,7 @@ function categoryTreePickerMarkup(rows, selected, name) {
   }).join('');
 }
 
-function adminField(field, item) {
+function adminField(field, item, resourceKey = '') {
   // The «آفر» fields are flat on the form and nested on the model, so each is
   // read back explicitly. The duration is shown as the minutes REMAINING, which
   // is what an admin re-opening the form wants to know and what re-saving the
@@ -1695,13 +1956,36 @@ function adminField(field, item) {
     const remaining = new Date(endsAt).getTime() - Date.now();
     return remaining > 0 ? String(Math.ceil(remaining / 60000)) : '';
   };
-  const value = field.name === 'offerActive' ? item?.offer?.active : field.name === 'offerPercent' ? item?.offer?.percent : field.name === 'offerMinutes' ? offerMinutesLeft() : field.name === 'categories' ? (item?.categories?.length ? item.categories : (item?.category ? [item.category] : [])) : item?.[field.name] ?? '';
+  const value = field.name === 'offerActive'
+    ? item?.offer?.active
+    : field.name === 'offerPercent'
+      ? item?.offer?.percent
+      : field.name === 'offerMinutes'
+        ? offerMinutesLeft()
+        : field.name === 'categories'
+          ? (item?.categories?.length ? item.categories : (item?.category ? [item.category] : []))
+          : field.name === 'poster'
+            ? (item?.poster || item?.mobilePoster || '')
+            : (resourceKey === 'users' && field.name === 'status' && item?.hardwareBanActive)
+              ? 'hardware_banned'
+              : item?.[field.name] ?? '';
   if (field.type === 'volume-list') {
     const rows = (item?.variants || []).map((variant, index) => adminVolumeRow(variant, index)).join('');
     return `<section class="admin-volume-editor" data-volume-editor>
       <header><div><b>${field.label}</b><small>برای هر حجم، قیمت و موجودی همان حجم را وارد کنید.</small></div><button class="btn secondary" type="button" data-volume-add>افزودن حجم</button></header>
       <div class="admin-volume-list" data-volume-list>${rows}</div>
       <p class="admin-volume-empty" data-volume-empty ${rows ? 'hidden' : ''}>هنوز حجمی اضافه نشده است.</p>
+    </section>`;
+  }
+  if (field.type === 'box-list') {
+    const rows = (Array.isArray(item?.boxes) ? item.boxes : []).map((box, index) => adminBoxRow(box, index)).join('');
+    return `<section class="admin-volume-editor admin-box-editor" data-box-editor>
+      <header>
+        <div><b>${field.label}</b><small>در صورت افزودن باکس، خریدار در مرحله «انتخاب باکس» تسویه‌حساب یکی را انتخاب می‌کند.</small></div>
+        <button class="btn secondary" type="button" data-box-add>+ افزودن باکس جدید</button>
+      </header>
+      <div class="admin-box-list" data-box-list>${rows}</div>
+      <p class="admin-volume-empty" data-box-empty ${rows ? 'hidden' : ''}>باکسی ثبت نشده است (بسته‌بندی استاندارد چویل).</p>
     </section>`;
   }
   if (field.type === 'category-branch-editor') {
@@ -1766,8 +2050,15 @@ function adminField(field, item) {
     return `<div class="admin-check-picker ${field.type === 'category-tree-picker' ? 'admin-category-tree-picker' : ''}" data-dynamic-source="${field.source}" data-dynamic-name="${field.name}" data-dynamic-layout="${field.type}" data-selected="${selectedValues.join(',')}"><b>${field.label}</b><p class="muted">در حال بارگذاری دسته‌بندی‌ها...</p></div>`;
   }
   if (field.type === 'select') {
-    if (field.utm || field.experiment) return `<label class="${field.utm ? 'admin-utm-field' : 'admin-experiment-field'}"><span>${escapeHtml(field.label)}</span><select class="input" name="${field.name}">${field.options.map(([optionValue, label]) => `<option value="${optionValue}" ${value === optionValue ? 'selected' : ''}>${label}</option>`).join('')}</select></label>`;
-    const options = field.options.map(([optionValue, label]) => `<option value="${optionValue}" ${value === optionValue ? 'selected' : ''}>${label}</option>`).join('');
+    const isAdminUserStatus = resourceKey === 'users'
+      && field.name === 'status'
+      && item
+      && (item.role === 'admin' || String(item._id) === String(currentAuth.user?._id || ''));
+    const selectOptions = isAdminUserStatus
+      ? field.options.filter(([optionValue]) => !['hardware_banned', 'blocked', 'inactive'].includes(optionValue))
+      : field.options;
+    if (field.utm || field.experiment) return `<label class="${field.utm ? 'admin-utm-field' : 'admin-experiment-field'}"><span>${escapeHtml(field.label)}</span><select class="input" name="${field.name}">${selectOptions.map(([optionValue, label]) => `<option value="${optionValue}" ${value === optionValue ? 'selected' : ''}>${label}</option>`).join('')}</select></label>`;
+    const options = selectOptions.map(([optionValue, label]) => `<option value="${optionValue}" ${value === optionValue ? 'selected' : ''}>${label}</option>`).join('');
     // A bare select shows its current value and nothing else, so «مشتری» sat on
     // the user form with no way to tell it was the role. Opt-in, because every
     // other resource's selects are laid out around not having a caption.
@@ -1790,6 +2081,17 @@ function adminField(field, item) {
   // A plain text field. `label`/`hint`/`dir` wrap it so a field like the
   // username -- which needs its own caption and a left-to-right box -- reads
   // clearly instead of being an unlabelled input with only a placeholder.
+  if (field.type === 'password-optional') {
+    if (currentAuth.user?.role !== 'admin') return '';
+    return `<label class="admin-plain-field admin-password-field">
+      <span>${escapeHtml(field.label)}</span>
+      <div class="admin-password-input-wrap">
+        <input class="input" name="${field.name}" type="password" autocomplete="new-password" placeholder="${escapeHtml(field.placeholder || field.label)}" value=""${field.dir ? ` dir="${field.dir}"` : ''}${field.maxLength ? ` maxlength="${field.maxLength}"` : ''}>
+        <button class="admin-password-toggle" type="button" data-toggle-password aria-label="نمایش یا مخفی کردن رمز عبور" aria-pressed="false">نمایش</button>
+      </div>
+      ${field.hint ? `<small class="muted">${escapeHtml(field.hint)}</small>` : ''}
+    </label>`;
+  }
   if (field.hint || field.dir) {
     return `<label class="admin-plain-field"><span>${escapeHtml(field.label)}</span>
       <input class="input" name="${field.name}" type="${field.type || 'text'}" placeholder="${escapeHtml(field.label)}" value="${escapeHtml(value || '')}"${field.dir ? ` dir="${field.dir}"` : ''}${field.maxLength ? ` maxlength="${field.maxLength}"` : ''} ${field.required ? 'required' : ''}>
@@ -1797,6 +2099,21 @@ function adminField(field, item) {
     </label>`;
   }
   return `<input class="input" name="${field.name}" type="${field.type || 'text'}" placeholder="${field.label}" value="${value || ''}" ${field.required ? 'required' : ''}>`;
+}
+
+function bindAdminPasswordToggles(scope) {
+  scope.querySelectorAll('[data-toggle-password]').forEach((button) => {
+    if (button.dataset.bound === 'true') return;
+    button.dataset.bound = 'true';
+    button.addEventListener('click', () => {
+      const input = button.closest('.admin-password-input-wrap')?.querySelector('input');
+      if (!input) return;
+      const reveal = input.type === 'password';
+      input.type = reveal ? 'text' : 'password';
+      button.textContent = reveal ? 'مخفی' : 'نمایش';
+      button.setAttribute('aria-pressed', String(reveal));
+    });
+  });
 }
 
 function openUserNotification(userId, userName) {
@@ -1873,6 +2190,116 @@ function bindAdminVolumeEditors(scope) {
   });
 }
 
+function adminBoxRow(box = {}, index = 0) {
+  const id = String(box.id || `box-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`);
+  const name = String(box.name || '');
+  const imageUrl = String(box.imageUrl || '');
+  const price = Number(box.price || 0);
+  const chargePrice = Boolean(box.chargePrice);
+  const isDefault = Boolean(box.isDefault);
+  return `<article class="admin-box-row" data-box-row data-box-id="${escapeHtml(id)}">
+    <div class="admin-box-row-head">
+      <span class="admin-volume-number" data-box-number>${(index + 1).toLocaleString('fa-IR')}</span>
+      <label class="admin-box-default"><input type="radio" name="__productDefaultBox" data-box-default value="${escapeHtml(id)}" ${isDefault ? 'checked' : ''}><span>باکس پیش‌فرض</span></label>
+      <button class="admin-volume-remove" type="button" data-box-remove aria-label="حذف باکس">حذف</button>
+    </div>
+    <div class="admin-box-row-body">
+      <div class="admin-box-image-picker">
+        <input type="hidden" data-box-image-url value="${escapeHtml(imageUrl)}">
+        <label class="admin-box-thumb-drop">
+          <img src="${escapeHtml(imageUrl || '/img-placeholder.svg')}" alt="پیش‌نمایش باکس" data-box-preview data-image-fallback="/img-placeholder.svg">
+          <span>${imageUrl ? 'تغییر تصویر' : 'آپلود تصویر باکس'}</span>
+          <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" data-box-file hidden>
+        </label>
+        <small class="admin-box-upload-status" data-box-upload-status></small>
+      </div>
+      <div class="admin-box-fields">
+        <label><span>عنوان باکس</span><input class="input" type="text" maxlength="120" data-box-name value="${escapeHtml(name)}" placeholder="مثلاً باکس مخملی سبز زمردی"></label>
+        <label><span>قیمت باکس (تومان)</span><input class="input" type="text" inputmode="numeric" data-box-price value="${price > 0 ? escapeHtml(String(price)) : '0'}" placeholder="۰"></label>
+        <label class="check-row admin-box-charge"><input type="checkbox" data-box-charge ${chargePrice ? 'checked' : ''}><span>محاسبه قیمت باکس در مبلغ خرید</span></label>
+      </div>
+    </div>
+  </article>`;
+}
+
+function bindAdminBoxEditors(scope) {
+  scope.querySelectorAll('[data-box-editor]').forEach((editor) => {
+    const list = editor.querySelector('[data-box-list]');
+    const empty = editor.querySelector('[data-box-empty]');
+    const refresh = () => {
+      const rows = [...list.querySelectorAll('[data-box-row]')];
+      rows.forEach((row, index) => {
+        const number = row.querySelector('[data-box-number]');
+        if (number) number.textContent = (index + 1).toLocaleString('fa-IR');
+      });
+      if (rows.length && !rows.some((row) => row.querySelector('[data-box-default]')?.checked)) {
+        const firstRadio = rows[0].querySelector('[data-box-default]');
+        if (firstRadio) firstRadio.checked = true;
+      }
+      empty?.toggleAttribute('hidden', rows.length > 0);
+    };
+    editor.querySelector('[data-box-add]')?.addEventListener('click', () => {
+      const count = list.querySelectorAll('[data-box-row]').length;
+      if (count >= 12) {
+        toast('حداکثر ۱۲ باکس برای هر محصول قابل ثبت است');
+        return;
+      }
+      list.insertAdjacentHTML('beforeend', adminBoxRow({ isDefault: count === 0 }, count));
+      refresh();
+      list.querySelector('[data-box-row]:last-child [data-box-name]')?.focus();
+    });
+    list.addEventListener('click', (event) => {
+      const remove = event.target.closest('[data-box-remove]');
+      if (!remove) return;
+      remove.closest('[data-box-row]')?.remove();
+      refresh();
+    });
+    list.addEventListener('change', async (event) => {
+      const fileInput = event.target.closest('[data-box-file]');
+      if (!fileInput || !fileInput.files?.length) return;
+      const row = fileInput.closest('[data-box-row]');
+      const file = fileInput.files[0];
+      const status = row?.querySelector('[data-box-upload-status]');
+      const preview = row?.querySelector('[data-box-preview]');
+      const hidden = row?.querySelector('[data-box-image-url]');
+      if (!/^image\/(?:jpeg|png|webp|gif)$/i.test(file.type || '')) {
+        fileInput.value = '';
+        toast('فرمت تصویر باید JPG، PNG، WebP یا GIF باشد');
+        return;
+      }
+      if (file.size > 6 * 1024 * 1024) {
+        fileInput.value = '';
+        toast('حجم تصویر بیشتر از ۶ مگابایت است');
+        return;
+      }
+      const fd = new FormData();
+      fd.append('images', file);
+      try {
+        fileInput.disabled = true;
+        if (status) status.textContent = 'در حال آپلود…';
+        const result = await apiForm('/admin/upload', fd);
+        const url = result.files?.[0];
+        if (!url) throw new Error('نشانی تصویر دریافت نشد');
+        if (hidden) hidden.value = url;
+        if (preview) preview.src = url;
+        const dropLabel = row?.querySelector('.admin-box-thumb-drop span');
+        if (dropLabel) dropLabel.textContent = 'تغییر تصویر';
+        if (status) status.textContent = 'تصویر آپلود شد';
+        fileInput.dataset.uploaded = 'true';
+        fileInput.value = '';
+        toast('تصویر باکس آپلود شد');
+      } catch (error) {
+        delete fileInput.dataset.uploaded;
+        if (status) status.textContent = 'آپلود ناموفق بود';
+        toast(error.message || 'آپلود ناموفق بود');
+      } finally {
+        fileInput.disabled = false;
+      }
+    });
+    refresh();
+  });
+}
+
 async function hydrateDynamicSelects(scope) {
   for (const picker of scope.querySelectorAll('.admin-check-picker[data-dynamic-source]')) {
     const current = new Set(String(picker.dataset.selected || '').split(',').filter(Boolean));
@@ -1927,6 +2354,32 @@ async function saveAdminItem(key, resource, item, form) {
       return `${volume}|${price}|${stock}`;
     }).join('\n');
   }
+  const boxEditor = form.querySelector('[data-box-editor]');
+  if (boxEditor) {
+    const boxRows = [...boxEditor.querySelectorAll('[data-box-row]')];
+    const boxes = [];
+    for (let i = 0; i < boxRows.length; i += 1) {
+      const row = boxRows[i];
+      const imageUrl = row.querySelector('[data-box-image-url]')?.value.trim() || '';
+      if (!imageUrl) {
+        toast(`لطفاً تصویر باکس شماره ${(i + 1).toLocaleString('fa-IR')} را آپلود کنید`);
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      const rawPrice = latinDigits(row.querySelector('[data-box-price]')?.value.trim() || '0').replace(/[^\d]/g, '');
+      boxes.push({
+        id: row.dataset.boxId || `box-${i + 1}`,
+        name: row.querySelector('[data-box-name]')?.value.trim() || '',
+        imageUrl,
+        price: Number(rawPrice || 0),
+        chargePrice: Boolean(row.querySelector('[data-box-charge]')?.checked),
+        isDefault: Boolean(row.querySelector('[data-box-default]')?.checked),
+        sortOrder: i
+      });
+    }
+    payload.boxes = boxes;
+  }
+  delete payload.__productDefaultBox;
   for (const select of form.querySelectorAll('select[multiple][name]')) {
     payload[select.name] = [...select.selectedOptions].map((option) => option.value).filter(Boolean);
   }
@@ -1950,6 +2403,25 @@ async function saveAdminItem(key, resource, item, form) {
     toast('نام کاربری باید ۳ تا ۶۰ کاراکتر و فقط شامل حروف انگلیسی، عدد، نقطه، خط تیره یا زیرخط باشد');
     form.querySelector('[name="username"]')?.focus();
     return;
+  }
+  if (key === 'users' && typeof payload.password === 'string' && payload.password.length > 0) {
+    if (payload.password.length < 8 || payload.password.length > 128) {
+      toast('رمز عبور جدید باید بین ۸ تا ۱۲۸ کاراکتر باشد');
+      form.querySelector('[name="password"]')?.focus();
+      return;
+    }
+  }
+  if (key === 'users' && item && payload.status === 'hardware_banned' && !item.hardwareBanActive) {
+    const nextStrike = Math.max(1, Number(item.banCount || 0) + 1);
+    const willBePermanent = nextStrike >= 4;
+    const approved = await prettyConfirm(
+      'اعمال بن سخت‌افزاری',
+      willBePermanent
+        ? `کاربر «${item.fullName || item.username || 'کاربر'}» پیش‌تر ۳ بار بن شده است؛ با ذخیره، بن سخت‌افزاری دائمی اعمال و نشست‌های فعال او لغو می‌شود. ادامه می‌دهید؟`
+        : `برای کاربر «${item.fullName || item.username || 'کاربر'}» بن سخت‌افزاری ۲۴ ساعته (نوبت ${nextStrike.toLocaleString('fa-IR')} از ۳) اعمال و نشست‌های فعال او لغو شود؟`,
+      willBePermanent ? 'تأیید بن سخت‌افزاری دائمی' : 'تأیید بن سخت‌افزاری'
+    );
+    if (!approved) return;
   }
   if (key === 'users' && item && payload.status === 'inactive' && item.status !== 'inactive') {
     const approved = await prettyConfirm(
@@ -2018,7 +2490,7 @@ async function saveAdminItem(key, resource, item, form) {
       await renderManagerResource(key);
       scrollToNewContent($('#managerWorkspace'));
     } else {
-      await renderAdminResource(key, resource);
+      await renderAdminResource(key, resource, { forceRefresh: true });
       scrollToNewContent($('#admin'));
     }
   } catch (error) {
@@ -2269,7 +2741,7 @@ function bindAdminUploads(scope) {
         if (preview) preview.src = uploadedUrl;
         if (previewLink) previewLink.href = uploadedUrl;
         if (previewWrap) previewWrap.hidden = false;
-        if (status) status.textContent = 'تصویر آماده است؛ برای ثبت نهایی، محصول را ذخیره کنید';
+        if (status) status.textContent = 'تصویر آماده است؛ برای ثبت نهایی، فرم را ذخیره کنید';
         toast(result.message);
       } catch (error) {
         delete fileInput.dataset.uploaded;
@@ -2463,7 +2935,12 @@ async function openAdminOrderDetails(orderId) {
   const address = order.addressSnapshot || order.address || {};
   const modal = document.createElement('div');
   modal.className = 'cv-modal pretty-confirm-backdrop order-detail-backdrop';
-  const itemRows = (order.items || []).map((item) => `<tr><td><b>${escapeHtml(item.title || 'محصول')}</b>${item.variantSku ? `<small dir="ltr">${escapeHtml(item.variantSku)}</small>` : ''}</td><td>${escapeHtml(item.volume || (item.variantSku ? 'انتخاب‌شده' : 'استاندارد'))}</td><td>${Number(item.quantity || 1).toLocaleString('fa-IR')}</td><td>${fmtHtml(Number(item.price || 0) * Number(item.quantity || 1))}</td></tr>`).join('');
+  const itemRows = (order.items || []).map((item) => {
+    const boxChip = item.boxName || item.boxImageUrl
+      ? `<div class="order-item-box-chip">${item.boxImageUrl ? `<img src="${escapeHtml(item.boxImageUrl)}" alt="${escapeHtml(item.boxName || 'باکس')}" data-image-fallback="/img-placeholder.svg">` : ''}<span>باکس: <b>${escapeHtml(item.boxName || 'اختصاصی')}</b>${Number(item.boxTotalPrice) > 0 ? ` · ${fmtHtml(item.boxTotalPrice)}` : ''}</span></div>`
+      : '';
+    return `<tr><td><b>${escapeHtml(item.title || 'محصول')}</b>${item.variantSku ? `<small dir="ltr">${escapeHtml(item.variantSku)}</small>` : ''}${boxChip}</td><td>${escapeHtml(item.volume || (item.variantSku ? 'انتخاب‌شده' : 'استاندارد'))}</td><td>${Number(item.quantity || 1).toLocaleString('fa-IR')}</td><td>${fmtHtml(Number(item.price || 0) * Number(item.quantity || 1))}</td></tr>`;
+  }).join('');
   const progressStages = orderProgressStages();
   const currentProgressIndex = progressStages.findIndex(([status]) => status === order.status);
   const statusNames = { ...Object.fromEntries(progressStages.map(([status, title]) => [status, title])), canceled: 'لغو شده', refunded: 'مرجوع/بازگشت وجه', custom: 'وضعیت دیگر' };
@@ -2475,11 +2952,13 @@ async function openAdminOrderDetails(orderId) {
       const disabled = (!allowed && order.status !== status) || (status === 'refunded' && order.status !== 'refunded');
       return `<option value="${status}" ${order.status === status ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${statusNames[status]}</option>`;
     }).join('');
+  const createdAtText = faDate(order.createdAt, true);
   const buyerInfo = [
+    ['تاریخ و ساعت ثبت سفارش', createdAtText],
     ['نام گیرنده', address.receiverName], ['موبایل', address.mobile], ['استان', address.province],
     ['شهر', address.city], ['کد پستی', address.postalCode], ['نشانی', address.line],
     ['یادداشت خریدار', order.customerNote]
-  ].map(([label, value], index) => `<div class="${index >= 5 ? 'order-info-wide' : ''}"><dt>${label}</dt><dd>${escapeHtml(value || '—')}</dd></div>`).join('');
+  ].map(([label, value], index) => `<div class="${index >= 6 ? 'order-info-wide' : ''}"><dt>${label}</dt><dd>${escapeHtml(value || '—')}</dd></div>`).join('');
   const risk = order.risk || {};
   const riskLabels = { low: 'کم', medium: 'متوسط', high: 'زیاد', critical: 'بحرانی' };
   const riskReview = risk.score || risk.fulfillmentHold ? `<section class="order-risk-panel is-${escapeHtml(risk.level || 'low')}"><div><span>بررسی امنیتی سفارش</span>${risk.score ? `<h3>امتیاز ریسک ${Number(risk.score || 0).toLocaleString('fa-IR')} از ۱۰۰ · ${riskLabels[risk.level] || 'کم'}</h3><ul class="order-risk-reasons">${(risk.reasons || []).map((reason) => `<li><span class="order-risk-weight">${Number(reason.weight || 0).toLocaleString('fa-IR')}</span><span>${escapeHtml(reason.label || reason.code)}${reason.detail ? ` <b>${escapeHtml(reason.detail)}</b>` : ''}</span></li>`).join('') || '<li>دلیل پرخطری ثبت نشده است.</li>'}</ul>` : '<h3>ارسال این سفارش تا پایان بررسی مدیر متوقف است</h3>'}</div>${risk.reviewStatus === 'pending' && payload.riskReviewEditable ? `<form data-risk-review-form><textarea class="input" name="note" rows="2" maxlength="500" placeholder="یادداشت بررسی (اختیاری)"></textarea><div class="row"><button class="btn" type="submit" name="decision" value="approved">تأیید و برداشتن توقف ارسال</button><button class="btn danger ghost" type="submit" name="decision" value="rejected">توقف پرداخت</button></div></form>` : `<p>${risk.reviewStatus === 'approved' ? 'این سفارش توسط مدیر تأیید شده است.' : risk.reviewStatus === 'rejected' || risk.fulfillmentHold ? 'برای ادامه ارسال، بررسی مدیر اصلی لازم است.' : 'نیازی به بررسی دستی ندارد.'}</p>`}</section>` : '';
@@ -2487,9 +2966,9 @@ async function openAdminOrderDetails(orderId) {
   // bench works from. It opens the server-rendered document, which raises the
   // print dialog itself, so "save as PDF" is one tap away.
   const packingSlipAction = `<a class="btn ghost order-packing-export" href="/api/admin/orders/${encodeURIComponent(order._id)}/packing-slip" target="_blank" rel="noopener" title="برگه بسته‌بندی و ارسال">خروجی PDF ارسال</a>`;
-  modal.innerHTML = `<section class="cv-modal-panel order-detail-modal"><header><div><span class="panel-eyebrow">اطلاعات خرید</span><h2>${escapeHtml(order.orderNumber || '')}</h2><p>${escapeHtml(order.user?.fullName || 'کاربر')} · ${escapeHtml(order.user?.mobile || order.user?.email || '')}</p></div><div class="order-detail-actions">${packingSlipAction}<button class="cv-modal-close cv-modal-close--inline pretty-confirm-x" type="button" data-order-detail-close aria-label="بستن">×</button></div></header>
+  modal.innerHTML = `<section class="cv-modal-panel order-detail-modal"><header><div><span class="panel-eyebrow">اطلاعات خرید</span><h2>${escapeHtml(order.orderNumber || '')}</h2><p>${escapeHtml(order.user?.fullName || 'کاربر')} · ${escapeHtml(order.user?.mobile || order.user?.email || '')} · ثبت: <b>${escapeHtml(createdAtText)}</b></p></div><div class="order-detail-actions">${packingSlipAction}<button class="cv-modal-close cv-modal-close--inline pretty-confirm-x" type="button" data-order-detail-close aria-label="بستن">×</button></div></header>
     <div class="order-detail-layout">
-      <section class="order-detail-products"><h3>اقلام سفارش</h3><div class="table-wrap"><table class="table"><thead><tr><th>محصول</th><th>حجم</th><th>تعداد</th><th>مبلغ</th></tr></thead><tbody>${itemRows}</tbody></table></div><div class="order-finance-grid"><span>جمع کالاها <b>${fmtHtml(order.subtotal)}</b></span><span>تخفیف <b>${fmtHtml(order.discountTotal)}</b></span><span>ارسال <b>${fmtHtml(order.shippingCost)}</b></span><span class="total">پرداخت نهایی <b>${fmtHtml(order.finalAmount)}</b></span></div></section>
+      <section class="order-detail-products"><h3>اقلام سفارش</h3><div class="table-wrap"><table class="table admin-std-table"><thead><tr><th>محصول</th><th>حجم</th><th>تعداد</th><th>مبلغ</th></tr></thead><tbody>${itemRows}</tbody></table></div><div class="order-finance-grid"><span>جمع کالاها <b>${fmtHtml(order.subtotal)}</b></span><span>تخفیف <b>${fmtHtml(order.discountTotal)}</b></span>${Number(order.boxTotal) > 0 ? `<span>هزینه باکس <b>${fmtHtml(order.boxTotal)}</b></span>` : ''}<span>ارسال <b>${fmtHtml(order.shippingCost)}</b></span><span class="total">پرداخت نهایی <b>${fmtHtml(order.finalAmount)}</b></span></div></section>
       <section class="order-buyer-info"><div class="section-title"><h3>اطلاعات ثبت‌شده خریدار</h3><small>این اطلاعات پس از ثبت سفارش ثابت است.</small></div><dl class="order-info-grid">${buyerInfo}</dl>${order.trackingCode ? `<div class="order-label-qr">${order.qrBurnedAt ? '<p class="order-label-spent">این برچسب پس از تحویل به پست غیرفعال شده است.</p>' : `<img src="/api/admin/orders/${encodeURIComponent(order._id)}/label-qr" alt="کد پیگیری سفارش" width="120" height="120" loading="lazy">`}<small dir="ltr">${escapeHtml(order.trackingCode)}</small></div>` : ''}</section>
     </div>
     ${payload.workflowEditable ? `<form class="order-workflow-editor" data-order-workflow-form><h3>وضعیت و ارسال</h3><div class="admin-order-progress">${progressPreview}</div><div class="settings-grid">
@@ -2583,7 +3062,7 @@ function submitOnEnter(event) {
 
 async function deleteAdminItem(key, resource, id) {
   const item = adminData(key).find((entry) => entry._id === id);
-  const itemTitle = item?.title || item?.question || item?.code || item?.subject || '';
+  const itemTitle = item?.title || item?.orderNumber || item?.question || item?.code || item?.subject || '';
   if (!await prettyConfirm('حذف از ' + resource.title, itemTitle ? `«${itemTitle}» حذف شود؟` : 'مورد انتخاب‌شده حذف شود؟', 'بله، حذف شود')) return;
   try {
     const result = await api(`${resource.endpoint}/${id}`, { method: 'DELETE' });
@@ -2605,7 +3084,7 @@ function adminData(key) {
  * remember which formatter a given column needs.
  */
 const ADMIN_STATE_LABELS = {
-  active: 'فعال', draft: 'پیش‌نویس', inactive: 'غیرفعال', blocked: 'مسدود',
+  active: 'فعال', draft: 'پیش‌نویس', inactive: 'غیرفعال', blocked: 'مسدود موقت', hardware_banned: 'بن سخت‌افزاری',
   open: 'باز', closed: 'بسته', pending: 'در انتظار', answered: 'پاسخ داده شده'
 };
 
@@ -2615,7 +3094,7 @@ const ADMIN_STATE_LABELS = {
 const ADMIN_STATE_TONES = {
   active: 'ok', paid: 'ok', success: 'ok', delivered: 'ok', approved: 'ok', answered: 'ok', true: 'ok',
   pending: 'wait', processing: 'wait', shipped: 'wait', verifying: 'wait', draft: 'wait', open: 'wait',
-  canceled: 'stop', cancelled: 'stop', failed: 'stop', blocked: 'stop', refunded: 'stop',
+  canceled: 'stop', cancelled: 'stop', failed: 'stop', blocked: 'stop', hardware_banned: 'stop', refunded: 'stop',
   inactive: 'idle', closed: 'idle', false: 'idle'
 };
 
@@ -2633,6 +3112,18 @@ function adminStateTone(column, value) {
 
 function adminCellHtml(value, column, item = {}) {
   if (ADMIN_MONEY_COLUMNS.has(column)) return fmtHtml(value);
+  if (column === 'status' && !item.orderNumber && (item.hardwareBanActive || Number(item.banCount || 0) > 0)) {
+    const strikeCount = Number(item.banCount || 0);
+    const strikeNote = strikeCount > 0
+      ? `<div class="muted" style="font-size:.73rem;margin-top:4px">سابقه بن: ${strikeCount.toLocaleString('fa-IR')} از ۳</div>`
+      : '';
+    if (item.hardwareBanActive) {
+      const banLabel = item.hardwareBanPermanent ? 'بن سخت‌افزاری (دائمی)' : 'بن سخت‌افزاری (۲۴ ساعته)';
+      return `<div><span class="status-pill is-stop">${banLabel}</span>${strikeNote}</div>`;
+    }
+    const baseText = escapeHtml(adminValue(value, column, item));
+    return `<div><span class="status-pill is-${adminStateTone(column, value)}">${baseText}</span>${strikeNote}</div>`;
+  }
   const text = escapeHtml(adminValue(value, column, item));
   const rawText = String(adminValue(value, column, item));
   const display = rawText.length > 36 ? `${escapeHtml(rawText.slice(0, 35))}…` : text;
@@ -2647,7 +3138,7 @@ function adminColumnLabel(column) {
     finalAmount: 'مبلغ نهایی', code: 'کد', type: 'نوع', amount: 'مقدار', expiresAt: 'پایان اعتبار', question: 'متن پیام', category: 'دسته', active: 'فعال', order: 'ترتیب',
     user: 'کاربر سفارش‌دهنده', walletBalance: 'موجودی کیف پول', customerSegment: 'گروه مشتری', successfulOrders: 'خرید موفق', totalSpent: 'ارزش خرید',
     productCode: 'کد کالا', cost: 'هزینه', utmCampaign: 'نام کمپین', utmId: 'شناسه کمپین', subject: 'موضوع', priority: 'اولویت', discountTotal: 'تخفیف',
-    lastSeenAt: 'آخرین بازدید', childCount: 'زیرمجموعه‌ها'
+    lastSeenAt: 'آخرین بازدید', childCount: 'زیرمجموعه‌ها', createdAt: 'تاریخ و ساعت ثبت'
   };
   return labels[column] || column;
 }
@@ -2706,6 +3197,7 @@ function adminValue(value, column, item = {}) {
   if (column === 'role') return ({ customer: 'مشتری', product_manager: 'مدیر محصول', admin: 'مدیر' })[value] || value || '—';
   if (column === 'customerSegment') return ({ new: 'تازه‌وارد', loyal: 'وفادار', valuable: 'ارزشمند', at_risk: 'در آستانه ریزش', occasional: 'گاه‌به‌گاه' })[value] || 'گاه‌به‌گاه';
   if (ADMIN_MONEY_COLUMNS.has(column)) return fmt(value);
+  if (column === 'createdAt') return faDate(value, true);
   if (/At$|Date|expiresAt/.test(column)) return faDate(value);
   if (value && typeof value === 'object' && !Array.isArray(value)) return value.title || value.fullName || value.name || value._id || '—';
   if (typeof value === 'boolean') return value ? 'بله' : 'خیر';

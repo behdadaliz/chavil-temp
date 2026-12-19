@@ -1,51 +1,179 @@
 const AppError = require('../utils/AppError');
 const { User } = require('../models');
 const env = require('../config/env');
+const logger = require('../utils/logger');
+const {
+  computeDeviceHash,
+  verifyAdminToken,
+  issueAdminToken,
+  clearAdminToken,
+  clearCsrfCookie
+} = require('../security/deviceBinding');
+const { recordAdminProbe, recordFingerprintTamper } = require('../security/deviceBanService');
 
 function currentUser(req) {
   return req.session && req.session.user ? req.session.user : null;
 }
 
+function clearAuthCookies(res) {
+  res.clearCookie(env.sessionCookieName, {
+    httpOnly: true,
+    secure: env.isProduction,
+    sameSite: env.sessionCookieSameSite,
+    path: '/'
+  });
+  clearAdminToken(res);
+  clearCsrfCookie(res);
+}
+
+async function revokeAndRejectSession(req, res, next, userId, reason, message, errorCode = 'SESSION_INVALID') {
+  const sid = req.sessionID;
+  if (userId && sid) {
+    await User.updateOne({ _id: userId }, { $pull: { activeSessions: { sessionId: sid } } }).catch(() => {});
+  }
+  logger.warn('session_security_revoked', {
+    reason,
+    userId: userId ? String(userId) : undefined,
+    path: req.path,
+    method: req.method,
+    ip: req.ip
+  });
+  req.session.destroy(() => {
+    clearAuthCookies(res);
+    next(new AppError(message, 401, { errorCode }));
+  });
+}
+
 async function requireAuth(req, res, next) {
   const sessionUser = currentUser(req);
   if (!sessionUser) return next(new AppError('برای ادامه وارد حساب کاربری شوید', 401));
-  const user = await User.findOne({ _id: sessionUser.id, deletedAt: { $exists: false } }).select('role fullName status activeSessions twoFactor.enabled twoFactor.method twoFactor.exempt');
+  const user = await User.findOne({ _id: sessionUser.id, deletedAt: { $exists: false } })
+    .select('role fullName status activeSessions banCount hardwareBanActive hardwareBanPermanent hardwareBanUntil mobileVerifiedAt emailVerifiedAt createdAt twoFactor.enabled twoFactor.method twoFactor.exempt');
   if (!user) {
-    req.session.destroy(() => {});
-    return next(new AppError('حساب کاربری پیدا نشد. دوباره وارد شوید.', 401));
+    req.session.destroy(() => {
+      clearAuthCookies(res);
+      next(new AppError('حساب کاربری پیدا نشد. دوباره وارد شوید.', 401));
+    });
+    return;
+  }
+  const activeHardwareBan = Boolean(
+    user.role !== 'admin'
+    && (
+      user.status === 'hardware_banned'
+      || (user.hardwareBanActive && (user.hardwareBanPermanent || (user.hardwareBanUntil && new Date(user.hardwareBanUntil).getTime() > Date.now())))
+    )
+  );
+  if (activeHardwareBan) {
+    req.session.destroy(() => {
+      clearAuthCookies(res);
+      next(new AppError(
+        user.hardwareBanPermanent
+          ? 'دستگاه و حساب شما به‌صورت دائمی مسدود شده است. برای پیگیری به پشتیبانی پیام دهید.'
+          : 'دستگاه شما به‌صورت موقت (۲۴ ساعته) مسدود شده است. برای پیگیری به پشتیبانی پیام دهید.',
+        403,
+        { errorCode: 'ACCESS_RESTRICTED' }
+      ));
+    });
+    return;
   }
   if (user.status !== 'active') {
-    req.session.destroy(() => {});
-    const message = user.status === 'blocked'
-      ? 'حساب شما مسدود شده است و اجازه دسترسی ندارید.'
-      : 'حساب کاربری شما غیرفعال است. برای فعال‌سازی با پشتیبانی تماس بگیرید.';
-    return next(new AppError(message, 403));
+    req.session.destroy(() => {
+      clearAuthCookies(res);
+      const message = user.status === 'blocked'
+        ? 'حساب شما مسدود شده است و اجازه دسترسی ندارید.'
+        : 'حساب کاربری شما غیرفعال است. برای فعال‌سازی با پشتیبانی تماس بگیرید.';
+      next(new AppError(message, 403));
+    });
+    return;
   }
-  const activeSession = (user.activeSessions || []).some((entry) => entry.sessionId === req.sessionID);
+
+  const activeSession = (user.activeSessions || []).find((entry) => entry.sessionId === req.sessionID);
   if (!activeSession) {
-    req.session.destroy(() => {});
-    return next(new AppError('نشست شما منقضی یا لغو شده است؛ دوباره وارد شوید.', 401));
+    req.session.destroy(() => {
+      clearAuthCookies(res);
+      next(new AppError('نشست شما منقضی یا لغو شده است؛ دوباره وارد شوید.', 401));
+    });
+    return;
   }
+
+  // Cryptographic Device-Fingerprint Verification (blocks stolen cookie replay on another browser/device)
+  const requestDeviceHash = computeDeviceHash(req);
+  const expectedDeviceHash = activeSession.deviceHash || req.session.deviceHash || '';
+  if (expectedDeviceHash && expectedDeviceHash !== requestDeviceHash) {
+    await recordFingerprintTamper(req, 'session_device_mismatch').catch(() => {});
+    return revokeAndRejectSession(
+      req,
+      res,
+      next,
+      user._id,
+      'device_fingerprint_mismatch',
+      'نشست شما به دلیل تغییر غیرمجاز دستگاه لغو شد؛ لطفاً دوباره وارد شوید.',
+      'SESSION_DEVICE_MISMATCH'
+    );
+  }
+
+  // Soft IP anomaly logging (does NOT kick out legitimate mobile/VPN switches)
+  if (activeSession.ip && req.ip && activeSession.ip !== req.ip) {
+    logger.info('session_ip_drift', {
+      userId: String(user._id),
+      path: req.path,
+      previousIp: activeSession.ip,
+      currentIp: req.ip
+    });
+  }
+
   const mfaExempt = Boolean(user.twoFactor?.exempt);
   const mfaEnabled = Boolean(['admin', 'product_manager'].includes(user.role) && !mfaExempt && user.twoFactor?.enabled && user.twoFactor.method === 'totp');
   if (mfaEnabled && !req.session.mfaVerifiedAt) {
-    req.session.destroy(() => {});
-    return next(new AppError('برای ادامه، دوباره وارد شوید و احراز هویت دومرحله‌ای را انجام دهید.', 401));
+    return revokeAndRejectSession(
+      req,
+      res,
+      next,
+      user._id,
+      'mfa_not_verified',
+      'برای ادامه، دوباره وارد شوید و احراز هویت دومرحله‌ای را انجام دهید.',
+      'MFA_REQUIRED'
+    );
   }
-  req.session.user = { ...sessionUser, role: user.role, fullName: user.fullName, mfaEnabled, mfaExempt };
+
+  const accountAgeDays = user.createdAt ? (Date.now() - new Date(user.createdAt).getTime()) / 86400000 : 0;
+  const verified = Boolean(user.mobileVerifiedAt || user.emailVerifiedAt);
+  const successfulOrders = Number(sessionUser.successfulOrders || 0);
+  const cleanHistory = Number(user.banCount || 0) === 0;
+  const isTrustedAccount = cleanHistory && (
+    ['admin', 'product_manager'].includes(user.role)
+    || accountAgeDays >= 30
+    || (verified && (accountAgeDays >= 14 || successfulOrders >= 1))
+  );
+  req.session.user = {
+    ...sessionUser,
+    role: user.role,
+    fullName: user.fullName,
+    createdAt: user.createdAt ? new Date(user.createdAt).toISOString() : (sessionUser.createdAt || null),
+    accountAgeDays: Math.floor(accountAgeDays),
+    verified,
+    successfulOrders,
+    mfaEnabled,
+    mfaExempt,
+    banCount: Number(user.banCount || 0),
+    hardwareBanActive: false,
+    trusted: isTrustedAccount
+  };
+  req.session.deviceHash = expectedDeviceHash || requestDeviceHash;
+
+  const sessionSet = {
+    'activeSessions.$.lastSeenAt': new Date(),
+    'activeSessions.$.ip': req.ip,
+    'activeSessions.$.userAgent': req.get('user-agent')
+  };
+  if (!activeSession.deviceHash) {
+    sessionSet['activeSessions.$.deviceHash'] = requestDeviceHash;
+  }
   await User.updateOne(
     { _id: user._id, 'activeSessions.sessionId': req.sessionID },
-    { $set: { 'activeSessions.$.lastSeenAt': new Date(), 'activeSessions.$.ip': req.ip, 'activeSessions.$.userAgent': req.get('user-agent') } }
+    { $set: sessionSet }
   ).catch(() => {});
-  // "Last seen" for the account as a whole, which is what the admin users list
-  // shows. The per-session stamp above cannot answer that question: it lives
-  // inside whichever activeSessions entry matches this request, so reading it
-  // means scanning every session of every listed user and taking the newest,
-  // and it disappears entirely when a session is revoked or the account is
-  // blocked. One indexed field on the user is what the list can sort and filter
-  // on. The filter makes this a no-op unless the stored value is already stale,
-  // so the write happens at most once per user per throttle window however many
-  // requests arrive in it.
+
   await User.updateOne(
     {
       _id: user._id,
@@ -56,35 +184,55 @@ async function requireAuth(req, res, next) {
   next();
 }
 
-/**
- * How long a `lastSeenAt` stamp is considered fresh.
- *
- * Every authenticated request would otherwise write to the user document, which
- * on a browsing session is dozens of writes a minute per person for a column
- * only the admin list reads. The update below is conditional on the stored
- * value already being older than this, so a burst of requests produces one
- * write and the rest match nothing.
- */
 const LAST_SEEN_THROTTLE_MS = 5 * 60 * 1000;
 
-/**
- * Refuse a request, with the code that says *why* it was refused.
- *
- * 401 means "we do not know who you are" -- no session, or one that has gone.
- * The client's answer is to sign in. 403 means "we know exactly who you are and
- * you still may not do this" -- signing in again changes nothing.
- *
- * These used to be the same 403 for both cases, so a logged-out request to an
- * admin endpoint claimed the caller's *role* was the problem. Anything driving
- * this API -- the panel's own fetch layer, a script, a monitoring probe -- had
- * no way to tell "your session expired, log in again" from "this account will
- * never be allowed here".
- */
 function requireRole(...roles) {
-  return (req, res, next) => {
+  return async (req, res, next) => {
     const user = currentUser(req);
-    if (!user) return next(new AppError('برای ادامه وارد حساب کاربری شوید', 401));
-    if (!roles.includes(user.role)) return next(new AppError('دسترسی شما مجاز نیست', 403));
+    if (!user) {
+      if (roles.some((r) => ['admin', 'product_manager'].includes(r))) {
+        await recordAdminProbe(req).catch(() => {});
+      }
+      return next(new AppError('برای ادامه وارد حساب کاربری شوید', 401));
+    }
+    if (!roles.includes(user.role)) {
+      if (roles.some((r) => ['admin', 'product_manager'].includes(r))) {
+        await recordAdminProbe(req).catch(() => {});
+      }
+      return next(new AppError('دسترسی شما مجاز نیست', 403));
+    }
+
+    // Secondary Admin Fortress verification: verify rotating SameSite=Strict __Host-chavil_adm token
+    const isAdminEndpoint = roles.some((r) => ['admin', 'product_manager'].includes(r));
+    if (isAdminEndpoint) {
+      const deviceHash = req.session.deviceHash || computeDeviceHash(req);
+      const tokenCheck = verifyAdminToken(req, {
+        sessionId: req.sessionID,
+        userId: user.id,
+        deviceHash
+      });
+      if (!tokenCheck.valid) {
+        logger.warn('admin_token_rejected', {
+          reason: tokenCheck.reason,
+          userId: user.id,
+          path: req.path
+        });
+        await recordAdminProbe(req).catch(() => {});
+        return revokeAndRejectSession(
+          req,
+          res,
+          next,
+          user.id,
+          `admin_token_${tokenCheck.reason}`,
+          'نشست مدیریتی نامعتبر یا منقضی شده است؛ لطفاً مجدداً وارد شوید.',
+          'ADMIN_TOKEN_INVALID'
+        );
+      }
+      if (tokenCheck.shouldRotate) {
+        issueAdminToken(res, { sessionId: req.sessionID, userId: user.id, deviceHash });
+      }
+    }
+
     const mfaEnrollmentRoute = /^\/api\/auth\/mfa\/(?:status|setup|confirm)\/?$/.test(String(req.originalUrl || '').split('?')[0]);
     if (user.role === 'admin' && env.enforceAdminMfa && !mfaEnrollmentRoute && !user.mfaExempt && (!user.mfaEnabled || !req.session.mfaVerifiedAt)) {
       return next(new AppError('برای دسترسی مدیریتی، ابتدا احراز هویت دومرحله‌ای را از بخش امنیت حساب فعال کنید', 403));
@@ -93,4 +241,6 @@ function requireRole(...roles) {
   };
 }
 
-module.exports = { currentUser, requireAuth, requireRole, LAST_SEEN_THROTTLE_MS };
+const requireAdmin = [requireAuth, requireRole('admin')];
+
+module.exports = { currentUser, requireAuth, requireRole, requireAdmin, clearAuthCookies, LAST_SEEN_THROTTLE_MS };

@@ -211,16 +211,16 @@ function pageStructuredData({ templatePath, canonical, title, description, produ
 }
 
 function buildSeo({ normalizedPath, templatePath, page, product = null }) {
-  const productPath = product?.slug ? `/product?slug=${encodeURIComponent(product.slug)}` : '/product';
+  const productPath = product?.slug ? `/product/${encodeURIComponent(product.slug)}` : '/product';
   const canonical = product
-    ? sameOriginUrl(product.canonicalUrl, productPath)
+    ? absoluteUrl(productPath)
     : absoluteUrl(normalizedPath === '/' ? '/' : normalizedPath);
   const title = product
-    ? cleanText(product.seoTitle || `${product.title} | خرید از چویل`, 180)
+    ? cleanText(product.seoTitle || `خرید ${product.title} | فروشگاه اینترنتی عطر چویل`, 180)
     : cleanText(page.title, 180);
   const description = product
-    ? cleanText(product.seoDescription || product.shortDescription || product.description || `مشاهده قیمت، موجودی و مشخصات ${product.title} در فروشگاه چویل.`, 320)
-    : cleanText(page.description, 320);
+    ? cleanText(product.seoDescription || product.shortDescription || product.description || `مشاهده قیمت، موجودی و مشخصات ${product.title} در فروشگاه چویل.`, 155)
+    : cleanText(page.description, 155);
   const image = product?.thumbnail ? absoluteUrl(product.thumbnail) : '';
   const indexable = product
     ? true
@@ -285,9 +285,12 @@ function robotsTxt() {
   return [
     'User-agent: *',
     'Allow: /',
-    'Disallow: /api/',
+    'Disallow: /chavil-control',
+    'Disallow: /admin',
     'Disallow: /cart',
     'Disallow: /checkout',
+    'Disallow: /profile',
+    'Disallow: /api/',
     'Disallow: /user-panel',
     'Disallow: /security',
     'Disallow: /invoice',
@@ -301,18 +304,25 @@ function robotsTxt() {
   ].join('\n');
 }
 
-function sitemapXml(products = []) {
+function sitemapXml(products = [], categories = []) {
   const staticEntries = [
     ['/', '1.0', 'daily'],
     ['/products', '0.9', 'daily'],
-    ['/login', '0.4', 'monthly'],
     ['/contact', '0.5', 'monthly'],
-    ['/terms', '0.3', 'monthly'],
+    ['/terms', '0.3', 'monthly']
   ].map(([path, priority, frequency]) => ({ loc: absoluteUrl(path), priority, frequency }));
-  const productEntries = products
+  const categoryEntries = (Array.isArray(categories) ? categories : [])
+    .filter((category) => category?._id)
+    .map((category) => ({
+      loc: absoluteUrl(`/products?category=${encodeURIComponent(String(category._id))}`),
+      priority: '0.7',
+      frequency: 'weekly',
+      lastmod: category.updatedAt ? new Date(category.updatedAt).toISOString() : ''
+    }));
+  const productEntries = (Array.isArray(products) ? products : [])
     .filter((product) => product?.slug)
     .map((product) => ({
-      loc: sameOriginUrl(product.canonicalUrl, `/product?slug=${encodeURIComponent(product.slug)}`),
+      loc: absoluteUrl(`/product/${encodeURIComponent(product.slug)}`),
       priority: '0.8',
       frequency: 'weekly',
       lastmod: product.updatedAt ? new Date(product.updatedAt).toISOString() : '',
@@ -324,7 +334,7 @@ function sitemapXml(products = []) {
         title: cleanText(product.title, 180)
       }))
     }));
-  const entries = [...staticEntries, ...productEntries];
+  const entries = [...staticEntries, ...categoryEntries, ...productEntries];
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
 ${entries.map((entry) => `  <url>

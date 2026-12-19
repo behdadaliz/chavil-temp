@@ -2,88 +2,147 @@ const { Order } = require('../models');
 const logger = require('../utils/logger');
 
 /**
- * Retiring finished orders from the customer's own list.
+ * Customer-facing order visibility and soft-archival policy.
  *
- * WHAT THIS DOES NOT DO: it does not delete anything. The request was that old
- * completed orders stop appearing in the customer's «سفارش‌ها» list. Deleting
- * the documents would also have taken them out of the admin panel, the growth
- * dashboard, revenue reporting, the CSV and spreadsheet exports and whatever
- * accounting records the shop is obliged to keep -- silently, and with no way
- * back. So an order is marked with `archivedAt` and simply stops being listed
- * for the customer. Everything else still sees it, unchanged.
+ * CRITICAL GUARANTEE: Orders are NEVER automatically deleted from the database.
+ * Every order remains stored permanently in MongoDB and remains permanently
+ * visible in the Admin Panel unless an admin explicitly deletes it.
  *
- * An order qualifies on one of three clocks.
+ * Customer-facing visibility windows (evaluated dynamically at read time so the
+ * UI, item count, and empty-state condition are always 100% synchronized):
  *
- * 1. DELIVERED, thirty days after `deliveredAt`. The terminal state of a
- *    successful order.
+ * 1. SHORT WINDOW (7 days / 1 week):
+ *    Orders with status Cancelled (`canceled`), Completed (`delivered`), or
+ *    Unpaid (`failed` / `cancelled` payment status, abandoned, or expired pending).
  *
- * 2. CANCELLED, thirty days after `canceledAt`. The other terminal state, on
- *    the identical clock and through the identical mechanism -- a cancelled
- *    order is just as finished as a delivered one, and just as unwelcome in a
- *    customer's list a month later. It is deliberately the same sweep and the
- *    same `archivedAt` flag rather than a second parallel cleanup, so there is
- *    one rule to reason about and one place it can be wrong.
- *
- * 3. ABANDONED, a single day after `abandonedAt`. This is the narrow case of a
- *    checkout whose stock reservation expired with nobody ever paying: never
- *    completed, never genuinely cancelled by a person, and of no interest to
- *    anyone once the units are back on the shelf. Thirty days of those in a
- *    customer's order list is thirty days of rows that only ever say "this did
- *    not happen". A day is long enough for the customer to come back, see why
- *    the attempt failed and start again; after that it is noise. Only the
- *    reservation sweep sets `abandonedAt`, so nothing an admin or a customer
- *    cancels deliberately can ever be caught by this shorter clock.
- *
- * Each timestamp is stamped once, at the moment the order reached that state,
- * and never moved -- so an order finished long ago and edited yesterday is
- * still measured from when it finished, not from the edit. An order missing
- * the relevant timestamp is never archived, which is what keeps historical
- * orders from before these fields existed visible rather than disappearing on
- * the first sweep.
+ * 2. LONG WINDOW (30 days / 1 month):
+ *    All other orders (e.g. paid, processing, shipped, active pending, refunded, custom).
  */
 
-const ARCHIVE_AFTER_DAYS = 30;
-const ABANDONED_ARCHIVE_AFTER_HOURS = 24;
+const SHORT_RETENTION_DAYS = 7;
+const LONG_RETENTION_DAYS = 30;
+const ARCHIVE_AFTER_DAYS = SHORT_RETENTION_DAYS;
+const ABANDONED_ARCHIVE_AFTER_HOURS = SHORT_RETENTION_DAYS * 24;
 const TERMINAL_STATUS = 'delivered';
 const CANCELLED_STATUS = 'canceled';
-const SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000; // four times a day is ample
+const UNPAID_PAYMENT_STATUSES = new Set(['failed', 'cancelled']);
+const SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
-/** The moment an order must have finished before to qualify. */
+function toValidTimestamp(value) {
+  if (!value) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Cutoff date for 7-day short-retention orders (cancelled, completed, unpaid). */
+function shortRetentionCutoff(now = Date.now()) {
+  return new Date(now - SHORT_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+}
+
+/** Cutoff date for 30-day long-retention orders (all other statuses). */
+function longRetentionCutoff(now = Date.now()) {
+  return new Date(now - LONG_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+}
+
+/** Backward-compatible alias for the short cutoff. */
 function archiveCutoff(now = Date.now()) {
-  return new Date(now - ARCHIVE_AFTER_DAYS * 24 * 60 * 60 * 1000);
+  return shortRetentionCutoff(now);
 }
 
-/** The same, on the abandoned checkout's much shorter clock. */
+/** Backward-compatible alias for the abandoned/unpaid cutoff. */
 function abandonedCutoff(now = Date.now()) {
-  return new Date(now - ABANDONED_ARCHIVE_AFTER_HOURS * 60 * 60 * 1000);
+  return shortRetentionCutoff(now);
 }
 
-/** The exact query, shared by the dry run and the real one. */
+/**
+ * Determine whether an order falls under the 7-day user visibility window:
+ * - Cancelled (`status === 'canceled'`)
+ * - Completed (`status === 'delivered'`)
+ * - Unpaid / Failed / Expired (`paymentStatus` in `failed`/`cancelled`,
+ *   `abandonedAt` set, or `status === 'pending'` with unpaid/expired reservation)
+ */
+function isShortRetentionOrder(order, now = Date.now()) {
+  if (!order || typeof order !== 'object') return false;
+  const status = String(order.status || '').toLowerCase();
+  const paymentStatus = String(order.paymentStatus || '').toLowerCase();
+  if (status === CANCELLED_STATUS || status === TERMINAL_STATUS) return true;
+  if (UNPAID_PAYMENT_STATUSES.has(paymentStatus)) return true;
+  if (order.abandonedAt) return true;
+  if (status === 'pending' && paymentStatus !== 'success') {
+    const reservationExpiry = toValidTimestamp(order.stockReservationExpiresAt);
+    if (reservationExpiry === null || reservationExpiry <= now) return true;
+  }
+  return false;
+}
+
+/**
+ * The reference timestamp from which an order's user-facing age is measured.
+ * For short-retention orders we measure from the state timestamp when available
+ * (abandonedAt / canceledAt / deliveredAt) and fall back to createdAt.
+ * For all other orders we measure from createdAt (falling back to updatedAt).
+ */
+function orderVisibilityTimestamp(order, shortRetention = false) {
+  if (!order || typeof order !== 'object') return null;
+  if (shortRetention) {
+    return toValidTimestamp(order.abandonedAt)
+      ?? toValidTimestamp(order.canceledAt)
+      ?? toValidTimestamp(order.deliveredAt)
+      ?? toValidTimestamp(order.createdAt)
+      ?? toValidTimestamp(order.updatedAt);
+  }
+  return toValidTimestamp(order.createdAt) ?? toValidTimestamp(order.updatedAt);
+}
+
+/**
+ * Pure predicate deciding whether an order should appear in the customer's
+ * order list at `now`. Never mutates or deletes the order.
+ */
+function isOrderVisibleToUser(order, now = Date.now()) {
+  if (!order || typeof order !== 'object') return false;
+  if (order.deletedAt) return false;
+  const shortRetention = isShortRetentionOrder(order, now);
+  const referenceMs = orderVisibilityTimestamp(order, shortRetention);
+  if (referenceMs === null) return true;
+  const maxAgeMs = (shortRetention ? SHORT_RETENTION_DAYS : LONG_RETENTION_DAYS) * 24 * 60 * 60 * 1000;
+  return (now - referenceMs) < maxAgeMs;
+}
+
+/**
+ * Filter a list of orders down to the exact set visible to the customer.
+ * Ensures the array length, count badge, latest-order card, and empty-state
+ * condition all stay 100% synchronized.
+ */
+function filterVisibleUserOrders(orders = [], now = Date.now()) {
+  if (!Array.isArray(orders)) return [];
+  return orders.filter((order) => isOrderVisibleToUser(order, now));
+}
+
+/** Query filter for marking soft-archived orders (never deletes from DB). */
 function archivableFilter(now = Date.now()) {
+  const shortCutoff = shortRetentionCutoff(now);
+  const longCutoff = longRetentionCutoff(now);
   const past = (value) => ({ $exists: true, $ne: null, $lt: value });
   return {
+    deletedAt: { $exists: false },
     archivedAt: { $exists: false },
     $or: [
-      { status: TERMINAL_STATUS, deliveredAt: past(archiveCutoff(now)) },
-      { status: CANCELLED_STATUS, canceledAt: past(archiveCutoff(now)) },
-      // Abandoned checkouts are always cancelled too, so this is a narrowing of
-      // the clause above rather than a new status -- whichever cutoff it
-      // reaches first archives it.
-      { status: CANCELLED_STATUS, abandonedAt: past(abandonedCutoff(now)) }
+      { status: TERMINAL_STATUS, deliveredAt: past(shortCutoff) },
+      { status: TERMINAL_STATUS, deliveredAt: { $exists: false }, createdAt: past(shortCutoff) },
+      { status: CANCELLED_STATUS, canceledAt: past(shortCutoff) },
+      { status: CANCELLED_STATUS, abandonedAt: past(shortCutoff) },
+      { status: CANCELLED_STATUS, canceledAt: { $exists: false }, abandonedAt: { $exists: false }, createdAt: past(shortCutoff) },
+      { paymentStatus: { $in: ['failed', 'cancelled'] }, createdAt: past(shortCutoff) },
+      { status: 'pending', paymentStatus: { $ne: 'success' }, createdAt: past(shortCutoff) },
+      { createdAt: past(longCutoff) }
     ]
   };
 }
 
-/**
- * What the next sweep would touch, without touching it.
- *
- * Kept as a real exported function rather than a one-off script so the first
- * run on live data can be looked at before it is trusted.
- */
 async function previewOrderArchive(now = Date.now()) {
   const orders = await Order.find(archivableFilter(now))
-    .select('_id orderNumber finalAmount status deliveredAt canceledAt abandonedAt')
+    .select('_id orderNumber finalAmount status paymentStatus deliveredAt canceledAt abandonedAt createdAt')
     .lean();
+  const shortCutoff = shortRetentionCutoff(now);
   return {
     count: orders.length,
     totalValue: orders.reduce((sum, order) => sum + Number(order.finalAmount || 0), 0),
@@ -91,34 +150,40 @@ async function previewOrderArchive(now = Date.now()) {
       id: String(order._id),
       orderNumber: order.orderNumber,
       status: order.status,
-      // Which of the three clocks caught this one, so a dry run on live data
-      // can be read without inferring it from the dates.
-      reason: order.abandonedAt && order.abandonedAt < abandonedCutoff(now)
-        ? 'abandoned'
-        : order.status === CANCELLED_STATUS ? 'canceled' : 'delivered',
+      reason: isShortRetentionOrder(order, now)
+        ? (order.abandonedAt && new Date(order.abandonedAt) < shortCutoff
+          ? 'abandoned'
+          : order.status === CANCELLED_STATUS
+            ? 'canceled'
+            : order.status === TERMINAL_STATUS
+              ? 'delivered'
+              : 'unpaid')
+        : 'retention_30d',
       deliveredAt: order.deliveredAt,
       canceledAt: order.canceledAt,
       abandonedAt: order.abandonedAt,
+      createdAt: order.createdAt,
       finalAmount: order.finalAmount
     }))
   };
 }
 
-/** Mark everything that qualifies. Returns how many were newly archived. */
+/** Soft-mark old orders with archivedAt without ever deleting any DB record. */
 async function runOrderArchiveSweep(now = Date.now()) {
   const result = await Order.updateMany(archivableFilter(now), { $currentDate: { archivedAt: true } });
   const archived = Number(result.modifiedCount ?? result.nModified ?? 0);
-  if (archived > 0) logger.info('orders archived from the customer list', { archived, afterDays: ARCHIVE_AFTER_DAYS });
+  if (archived > 0) {
+    logger.info('orders soft-archived from customer list', {
+      archived,
+      shortRetentionDays: SHORT_RETENTION_DAYS,
+      longRetentionDays: LONG_RETENTION_DAYS
+    });
+  }
   return archived;
 }
 
 let sweepTimer;
 
-/**
- * Start the periodic sweep, following the same shape as the payment
- * reservation sweep: run once at boot, then on an interval, with the timer
- * unref'd so it never holds the process open.
- */
 function startOrderArchiveSweep() {
   if (sweepTimer) return sweepTimer;
   const run = () => runOrderArchiveSweep().catch((error) => logger.warn('order archive sweep failed', { error: error.message }));
@@ -129,12 +194,20 @@ function startOrderArchiveSweep() {
 }
 
 module.exports = {
+  SHORT_RETENTION_DAYS,
+  LONG_RETENTION_DAYS,
   ARCHIVE_AFTER_DAYS,
   ABANDONED_ARCHIVE_AFTER_HOURS,
   TERMINAL_STATUS,
   CANCELLED_STATUS,
+  shortRetentionCutoff,
+  longRetentionCutoff,
   archiveCutoff,
   abandonedCutoff,
+  isShortRetentionOrder,
+  orderVisibilityTimestamp,
+  isOrderVisibleToUser,
+  filterVisibleUserOrders,
   archivableFilter,
   previewOrderArchive,
   runOrderArchiveSweep,

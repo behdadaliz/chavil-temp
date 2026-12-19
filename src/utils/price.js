@@ -167,48 +167,101 @@ function anyLiveDiscountQuery(now = new Date()) {
   };
 }
 
+function resolveSelectedBox(product, variantSku, boxSelections, { requireExplicitBox = false } = {}) {
+  const boxes = Array.isArray(product?.boxes)
+    ? product.boxes.filter((entry) => entry && entry.imageUrl).sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0))
+    : [];
+  if (!boxes.length) return null;
+
+  const productId = String(product._id || '');
+  const lineKey = `${productId}:${String(variantSku || '')}`;
+  let requestedBoxId = '';
+
+  if (Array.isArray(boxSelections)) {
+    const exact = boxSelections.find((entry) => String(entry?.productId || entry?.product || '') === productId && String(entry?.variantSku || '') === String(variantSku || ''));
+    const byProduct = boxSelections.find((entry) => String(entry?.productId || entry?.product || '') === productId && !entry?.variantSku);
+    requestedBoxId = String((exact || byProduct)?.boxId || '').trim();
+  } else if (boxSelections && typeof boxSelections === 'object') {
+    requestedBoxId = String(boxSelections[lineKey] ?? boxSelections[productId] ?? '').trim();
+  }
+
+  let chosen = requestedBoxId ? boxes.find((entry) => String(entry.id || entry._id || '') === requestedBoxId) : null;
+  if (!chosen && !requestedBoxId && !requireExplicitBox) {
+    chosen = boxes.find((entry) => Boolean(entry.isDefault)) || boxes[0] || null;
+  }
+  if (!chosen) return { invalid: true, boxes };
+  const unitPrice = chosen.chargePrice && Number(chosen.price) > 0 ? Math.round(Number(chosen.price)) : 0;
+  return {
+    invalid: false,
+    boxId: String(chosen.id || chosen._id || ''),
+    boxName: String(chosen.name || '').trim() || 'باکس اختصاصی چویل',
+    boxImageUrl: String(chosen.imageUrl || '').trim(),
+    boxUnitPrice: unitPrice
+  };
+}
+
 async function calculateCart(items, discountCode, options = {}) {
-  if (!items || items.length === 0) throw new AppError('سبد خرید شما خالی است', 400);
+  if (!items || items.length === 0) throw new AppError('سبد خرید شما خالی است', 400, { errorCode: 'EMPTY_CART' });
 
   const normalizedItems = [];
   let subtotal = 0;
+  let boxTotal = 0;
 
   for (const item of items) {
     if (!Number.isSafeInteger(Number(item.quantity)) || Number(item.quantity) < 1 || Number(item.quantity) > 99) {
-      throw new AppError('تعداد یکی از محصولات سبد خرید معتبر نیست', 409);
+      throw new AppError('تعداد یکی از محصولات سبد خرید معتبر نیست', 409, { errorCode: 'INVALID_QUANTITY' });
     }
     const product = await Product.findOne({ _id: item.product, status: 'active', $or: [{ publishAt: { $exists: false } }, { publishAt: { $lte: new Date() } }], deletedAt: { $exists: false } });
-    if (!product) throw new AppError('یکی از محصولات سبد خرید در دسترس نیست', 400);
-    if (product.variants?.length && !item.variantSku) throw new AppError(`حجم محصول ${product.title} را دوباره انتخاب کنید`, 409);
+    if (!product) throw new AppError('یکی از محصولات سبد خرید در دسترس نیست', 400, { errorCode: 'OUT_OF_STOCK' });
+    if (product.variants?.length && !item.variantSku) throw new AppError(`حجم محصول ${product.title} را دوباره انتخاب کنید`, 409, { errorCode: 'MISSING_REQUIRED_FIELDS' });
     const variant = item.variantSku ? product.variants.find((entry) => entry.sku === item.variantSku) : null;
-    if (item.variantSku && !variant) throw new AppError(`حجم انتخاب‌شده برای ${product.title} دیگر در دسترس نیست`, 409);
+    if (item.variantSku && !variant) throw new AppError(`حجم انتخاب‌شده برای ${product.title} دیگر در دسترس نیست`, 409, { errorCode: 'OUT_OF_STOCK' });
     const stock = variant ? variant.stock : product.stock;
-    if (stock < item.quantity) throw new AppError(`موجودی محصول ${product.title} کافی نیست`, 400);
+    if (stock < item.quantity) throw new AppError('موجودی یکی از کالاهای سبد خرید کافی نیست', 400, { errorCode: 'OUT_OF_STOCK' });
 
     const price = effectivePrice(product, variant);
-    subtotal += price * item.quantity;
+    const quantity = Number(item.quantity);
+    subtotal += price * quantity;
+
+    const resolvedBox = resolveSelectedBox(product, item.variantSku, options.boxSelections, {
+      requireExplicitBox: Boolean(options.requireExplicitBox)
+    });
+    if (resolvedBox?.invalid) {
+      throw new AppError('انتخاب باکس اجباری است', 422, { errorCode: 'BOX_SELECTION_REQUIRED', field: 'boxSelections' });
+    }
+    const boxUnitPrice = resolvedBox ? resolvedBox.boxUnitPrice : 0;
+    const boxTotalPrice = boxUnitPrice * quantity;
+    boxTotal += boxTotalPrice;
+
     normalizedItems.push({
       product: product._id,
       variantSku: item.variantSku,
       volume: variant ? String(variant.capacity || variant.title || variant.sku) : 'استاندارد',
       title: variant ? `${product.title} - ${variant.title || variant.sku}` : product.title,
       price,
-      quantity: item.quantity,
-      thumbnail: variant?.image || product.thumbnail
+      quantity,
+      thumbnail: variant?.image || product.thumbnail,
+      ...(resolvedBox ? {
+        boxId: resolvedBox.boxId,
+        boxName: resolvedBox.boxName,
+        boxImageUrl: resolvedBox.boxImageUrl,
+        boxUnitPrice,
+        boxTotalPrice
+      } : {})
     });
   }
 
   let discountTotal = 0;
   let coupon = null;
   let couponStatus = discountCode ? 'invalid' : 'empty';
-  let couponMessage = discountCode ? 'کد تخفیف نامعتبر است' : '';
+  let couponMessage = discountCode ? 'کد تخفیف نامعتبر یا منقضی است' : '';
   if (discountCode) {
     const normalizedCode = String(discountCode).trim();
     coupon = await DiscountCode.findOne({ code: normalizedCode });
     const userUsage = options.userId && coupon ? coupon.usedBy.find((entry) => String(entry.user) === String(options.userId))?.count || 0 : 0;
-    if (!coupon) couponMessage = 'کد تخفیف نامعتبر است';
-    else if (!coupon.active) couponMessage = 'کد تخفیف غیرفعال است';
-    else if (coupon.expiresAt && coupon.expiresAt <= new Date()) couponMessage = 'مهلت استفاده از کد تخفیف تمام شده است';
+    if (!coupon) couponMessage = 'کد تخفیف نامعتبر یا منقضی است';
+    else if (!coupon.active) couponMessage = 'کد تخفیف نامعتبر یا منقضی است';
+    else if (coupon.expiresAt && coupon.expiresAt <= new Date()) couponMessage = 'کد تخفیف نامعتبر یا منقضی است';
     else if (subtotal < (coupon.minOrderAmount || 0)) couponMessage = `حداقل مبلغ سفارش برای این کد ${Number(coupon.minOrderAmount || 0).toLocaleString('fa-IR')} تومان است`;
     else if (coupon.usageLimit && coupon.usedCount >= coupon.usageLimit) couponMessage = 'ظرفیت استفاده از این کد تخفیف تکمیل شده است';
     else if (userUsage >= (coupon.perUserUsageLimit || 1)) couponMessage = 'شما قبلاً از سقف مجاز این کد تخفیف استفاده کرده‌اید';
@@ -218,7 +271,12 @@ async function calculateCart(items, discountCode, options = {}) {
       discountTotal = Math.min(discountTotal, subtotal);
       couponMessage = `کد تخفیف اعمال شد؛ مبلغ تخفیف ${discountTotal.toLocaleString('fa-IR')} تومان`;
     }
-    if (couponStatus !== 'applied') coupon = null;
+    if (couponStatus !== 'applied') {
+      coupon = null;
+      if (options.strictCoupon) {
+        throw new AppError(couponMessage || 'کد تخفیف نامعتبر یا منقضی است', 422, { field: 'couponCode', errorCode: 'INVALID_COUPON' });
+      }
+    }
   }
 
   const shippingMethod = options.shippingMethodId ? await ShippingMethod.findOne({ _id: options.shippingMethodId, active: true }) : await ShippingMethod.findOne({ active: true }).sort('order');
@@ -227,10 +285,10 @@ async function calculateCart(items, discountCode, options = {}) {
   const freeMinimum = shippingMethod?.freeShippingMinimum ?? defaultFreeMinimum;
   const shippingCost = subtotal - discountTotal >= freeMinimum ? 0 : shippingBase;
   // goodsTotal is what the cart page shows: the goods after any discount, with
-  // no shipping in it. finalAmount stays the amount actually charged, and is
-  // what checkout and the gateway use.
+  // no shipping or boxes in it. finalAmount stays the amount actually charged,
+  // including verified boxTotal and shippingCost.
   const goodsTotal = Math.max(0, subtotal - discountTotal);
-  return { items: normalizedItems, subtotal, discountTotal, goodsTotal, shippingCost, shippingMethod, finalAmount: goodsTotal + shippingCost, coupon, couponStatus, couponMessage };
+  return { items: normalizedItems, subtotal, discountTotal, boxTotal, goodsTotal, shippingCost, shippingMethod, finalAmount: goodsTotal + boxTotal + shippingCost, coupon, couponStatus, couponMessage };
 }
 
 module.exports = {

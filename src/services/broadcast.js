@@ -1,8 +1,12 @@
-const nodemailer = require('nodemailer');
+const nodemailerModule = require('nodemailer');
+const nodemailer = typeof nodemailerModule?.createTransport === 'function'
+  ? nodemailerModule
+  : nodemailerModule?.default;
 const env = require('../config/env');
 const AppError = require('../utils/AppError');
 const logger = require('../utils/logger');
 const { sendSmsBroadcast } = require('./smsProvider');
+const { sanitizeStrictEmail } = require('../security/deviceBinding');
 
 function chunks(items, size) {
   const result = [];
@@ -29,9 +33,10 @@ function assertMailConfigured() {
 
 function smtpFromAddress() {
   const value = String(env.smtp.from || '').trim();
+  if (/[\r\n]/.test(value)) return '';
   const bracketAddress = value.match(/<\s*([^<>\s@]+@[^<>\s@]+)\s*>$/);
   const address = bracketAddress ? bracketAddress[1] : value;
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) ? address.toLowerCase() : '';
+  return sanitizeStrictEmail(address);
 }
 
 function mailTransport() {
@@ -99,14 +104,21 @@ async function verifyTransport(transport) {
 }
 
 async function sendWithTransport(transport, message) {
+  const safeRecipient = sanitizeStrictEmail(message?.to);
+  if (!safeRecipient) {
+    throw new AppError('نشانی ایمیل گیرنده نامعتبر است', 422);
+  }
+  const safeSubject = String(message?.subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
   try {
     const info = await transport.sendMail({
       ...message,
-      envelope: { from: smtpFromAddress(), to: message.to },
+      to: safeRecipient,
+      subject: safeSubject,
+      envelope: { from: smtpFromAddress(), to: safeRecipient },
       disableFileAccess: true,
       disableUrlAccess: true
     });
-    const delivery = acceptedDelivery(info, message.to);
+    const delivery = acceptedDelivery(info, safeRecipient);
     logger.info('smtp message accepted', {
       messageId: delivery.messageId,
       response: delivery.response

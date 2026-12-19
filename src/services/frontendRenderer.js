@@ -121,8 +121,12 @@ function productCartControl({ id, title, variants, stock, state, variant = 'icon
     : needsVariantChoice
       ? `data-variant-picker="${id}" data-product-title="${title}" aria-haspopup="dialog" aria-controls="variantPickerDialog"`
       : `data-cart-add="${id}"${variants.length === 1 ? ` data-variant-sku="${escapeHtml(variants[0].sku || '')}"` : ''}`;
-  const label = stock > 0 ? (needsVariantChoice ? 'انتخاب حجم و افزودن به سبد خرید' : 'افزودن به سبد خرید') : 'ناموجود';
-  const shortLabel = stock > 0 ? (needsVariantChoice ? 'انتخاب حجم' : 'افزودن به سبد') : 'ناموجود';
+  const label = stock > 0
+    ? (variant === 'page' ? 'خرید محصول' : (needsVariantChoice ? 'انتخاب حجم و افزودن به سبد خرید' : 'افزودن به سبد خرید'))
+    : 'ناموجود';
+  const shortLabel = stock > 0
+    ? (variant === 'page' ? 'خرید محصول' : (needsVariantChoice ? 'انتخاب حجم' : 'افزودن به سبد'))
+    : 'ناموجود';
   const labelled = variant === 'labelled' || variant === 'page';
   // The out-of-stock trigger is marked rather than styled off [disabled], so the
   // "ناموجود" treatment cannot leak onto buttons that are disabled for some
@@ -222,7 +226,7 @@ function productCardWithVolumes(product, state = {}) {
      price reverts. */
   const flashEnds = state.flashCountdown ? discountEndsAt(product) : null;
 
-  return `<a class="card product store-product-card ${cardContext}" href="/product?slug=${slug}" aria-label="${title}"${flashEnds ? ` data-flash-ends="${escapeHtml(flashEnds.toISOString())}"` : ''}>
+  return `<a class="card product store-product-card ${cardContext}" href="/product/${slug}" aria-label="${title}"${flashEnds ? ` data-flash-ends="${escapeHtml(flashEnds.toISOString())}"` : ''}>
     <div class="product-media">
       <img src="${escapeHtml(product.thumbnail || '/img-placeholder.svg')}" alt="${escapeHtml(product.imageAlt || product.title || 'محصول')}" loading="lazy" decoding="async" data-image-fallback="/img-placeholder.svg">
     </div>
@@ -272,10 +276,8 @@ function campaignStyle(campaign = {}, index) {
   } else {
     declarations.push(`--slide-index:${Number(index) || 0}`);
   }
-  const poster = safeHttpUrl(campaign.poster || '');
+  const poster = safeHttpUrl(campaign.poster || campaign.mobilePoster || '');
   if (poster) declarations.push(`--campaign-poster:url(${JSON.stringify(poster)})`);
-  const mobilePoster = safeHttpUrl(campaign.mobilePoster || '');
-  if (mobilePoster) declarations.push(`--campaign-mobile-poster:url(${JSON.stringify(mobilePoster)})`);
   return escapeHtml(`${declarations.join(';')};`);
 }
 
@@ -284,8 +286,12 @@ function renderCampaignHeroSlides(campaigns = []) {
   const list = campaigns.length ? campaigns.slice(0, 5) : [{ link: '/products', ctaLabel: 'مشاهده محصولات', utmSource: 'homepage', utmMedium: 'hero', utmCampaign: 'default' }];
   return `<div class="campaign-hero-slider" style="--slide-count:${list.length}"><div class="campaign-hero-controls" aria-label="تعویض کمپین"><button type="button" data-campaign-prev aria-label="کمپین قبلی"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" data-campaign-next aria-label="کمپین بعدی"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button></div>${list.map((campaign, index) => {
     const style = campaignStyle(campaign, String(index));
+    const poster = safeHttpUrl(campaign.poster || campaign.mobilePoster || '');
     const campaignName = campaign.utmCampaign || campaign.utmId || `hero-${index + 1}`;
-    return `<article class="campaign-hero-slide" style="${style}" aria-label="پوستر کمپین ${escapeHtml(campaignName)}"><a class="campaign-hero-visual" href="${escapeHtml(campaignLink(campaign))}" data-campaign="${escapeHtml(campaignName)}" aria-label="مشاهده کمپین ${escapeHtml(campaignName)}"></a></article>`;
+    const imgMarkup = poster
+      ? `<img class="campaign-hero-img" src="${escapeHtml(poster)}" alt="پوستر کمپین ${escapeHtml(campaignName)}" loading="${index === 0 ? 'eager' : 'lazy'}" decoding="async" data-image-fallback="/img-placeholder.svg">`
+      : '';
+    return `<article class="campaign-hero-slide${index === 0 ? ' is-active' : ''}" style="${style}" aria-label="پوستر کمپین ${escapeHtml(campaignName)}"><a class="campaign-hero-visual${poster ? ' has-poster-img' : ''}" href="${escapeHtml(campaignLink(campaign))}" data-campaign="${escapeHtml(campaignName)}" aria-label="مشاهده کمپین ${escapeHtml(campaignName)}">${imgMarkup}</a></article>`;
   }).join('')}</div>`;
 }
 
@@ -344,19 +350,32 @@ function categoryCard(category = {}, index = 0) {
   </a>`;
 }
 
+function viewAllProductsCard(href = '/products') {
+  return `<a class="card store-product-card home-product-card view-all-products-card" href="${escapeHtml(href)}" aria-label="مشاهده همه محصولات">
+    <span class="view-all-products-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M19 12H5"></path><path d="m11 6-6 6 6 6"></path></svg>
+    </span>
+    <span class="view-all-products-title">مشاهده همه محصولات</span>
+  </a>`;
+}
+
+function renderHomeStrip(items = [], state = {}, emptyText = '', viewAllHref = '/products') {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return emptyText ? `<div class="card home-empty-state" role="status"><p>${escapeHtml(emptyText)}</p></div>` : '';
+  return `${productGrid(list, state, emptyText)}${viewAllProductsCard(viewAllHref)}`;
+}
+
 function renderHomeSections(data, state = {}) {
   const campaigns = homeHeroCampaigns(data);
+  const discountedList = Array.isArray(data.discounted) ? data.discounted : [];
+  const flashList = Array.isArray(data.flashSale) ? data.flashSale : [];
   return {
     hero: renderCampaignHeroSlides(campaigns),
     categories: (data.categories || []).map((category, index) => categoryCard(category, index)).join('') || '<div class="card home-empty-state" role="status"><b>دسته‌بندی فعالی وجود ندارد</b><p>دسته‌بندی‌ها پس از تعریف در پنل مدیریت همین‌جا نمایش داده می‌شوند.</p></div>',
-    featured: productGrid(data.featured, state, 'محصول پیشنهادی موجود نیست'),
-    newest: productGrid(data.newest, state, 'محصول جدیدی ثبت نشده است'),
-    bestSelling: productGrid(data.bestSelling, state, 'هنوز محصول پرفروشی ثبت نشده است'),
-    discounted: productGrid(data.discounted, state, 'تخفیفی فعال نیست'),
-    // No empty state here: the whole section is hidden when «تخفیف ویژه» has
-    // nothing running, so a card saying so would only ever be read by the
-    // markup, never by a person.
-    flashSale: (data.flashSale || []).length ? productGrid(data.flashSale, { ...state, flashCountdown: true }) : ''
+    discounted: discountedList.length ? renderHomeStrip(discountedList, state, '', '/products?discounted=true') : '',
+    newest: renderHomeStrip(data.newest, state, 'محصول جدیدی ثبت نشده است', '/products?sort=newest'),
+    bestSelling: renderHomeStrip(data.bestSelling, state, 'هنوز محصول پرفروشی ثبت نشده است', '/products?sort=bestselling'),
+    flashSale: flashList.length ? renderHomeStrip(flashList, { ...state, flashCountdown: true }, '', '/products?flash=true') : ''
   };
 }
 
@@ -408,11 +427,17 @@ function renderProductDiscussions(entries = [], productId = '') {
     const nextAncestry = new Set(ancestry);
     nextAncestry.add(id);
     const author = entry.author || {};
+    const ratingValue = Number(entry.rating || 0);
+    const hasRating = !entry.deleted && author.isBuyer && ratingValue >= 1 && ratingValue <= 5;
+    const ratingLabel = hasRating ? `${ratingValue.toLocaleString('fa-IR')} از ۵` : '';
     const badges = [
       entry.isQuestion ? '<span class="discussion-badge is-question">پرسش</span>' : '',
-      author.isBuyer ? '<span class="discussion-badge is-buyer">خریدار محصول</span>' : '',
+      author.isBuyer ? verifiedBuyerBadge() : '',
       author.isAdmin ? '<span class="discussion-badge is-admin">مدیریت چویل</span>' : ''
     ].filter(Boolean).join('');
+    const buyerRatingHtml = hasRating
+      ? `<div class="discussion-buyer-rating" role="img" aria-label="امتیاز خریدار: ${escapeHtml(ratingLabel)}"><span class="rating-stars" aria-hidden="true">${starIcons(ratingValue)}</span><b>${escapeHtml(ratingLabel)}</b></div>`
+      : '';
     const childEntries = byParent.get(id) || [];
     const legacyReplyCount = entry.legacyAnswer ? 1 : 0;
     const replyCount = childEntries.length + legacyReplyCount;
@@ -422,9 +447,9 @@ function renderProductDiscussions(entries = [], productId = '') {
     const legacyAnswer = entry.legacyAnswer ? `<div class="discussion-node is-legacy"><article class="discussion-card"><header class="discussion-card-head"><div><b class="discussion-author">${escapeHtml(entry.legacyAnswer.displayName || 'مدیریت چویل')}</b><span class="discussion-badge is-admin">مدیریت چویل</span></div></header><div class="discussion-message">${richText(entry.legacyAnswer.message || '')}</div></article></div>` : '';
     const children = childEntries.map((child) => renderEntry(child, nextAncestry)).join('');
     const replies = replyCount ? `<div class="discussion-children discussion-thread-replies" data-discussion-children="${id}" hidden>${legacyAnswer}${children}</div>` : '';
-    return `<div class="discussion-node" id="discussion-${id}"><article class="discussion-card${entry.deleted ? ' is-deleted' : ''}"><header class="discussion-card-head"><div class="discussion-author-row"><b class="discussion-author">${escapeHtml(author.displayName || 'کاربر چویل')}</b>${badges}</div><time datetime="${escapeHtml(entry.createdAt || '')}">${escapeHtml(discussionDate(entry.createdAt))}</time></header><div class="discussion-message">${entry.deleted ? `<span class="discussion-deleted">${escapeHtml(entry.removedNotice || 'این پیام حذف شده است.')}</span>` : richText(entry.message || '')}</div>${actions}${replyForm}</article>${replies}</div>`;
+    return `<div class="discussion-node" id="discussion-${id}"><article class="discussion-card${entry.deleted ? ' is-deleted' : ''}${hasRating ? ' has-buyer-rating' : ''}"><header class="discussion-card-head"><div class="discussion-author-row"><b class="discussion-author">${escapeHtml(author.displayName || 'کاربر چویل')}</b>${badges}</div><div class="discussion-head-meta">${buyerRatingHtml}<time datetime="${escapeHtml(entry.createdAt || '')}">${escapeHtml(discussionDate(entry.createdAt))}</time></div></header><div class="discussion-message">${entry.deleted ? `<span class="discussion-deleted">${escapeHtml(entry.removedNotice || 'این پیام حذف شده است.')}</span>` : richText(entry.message || '')}</div>${actions}${replyForm}</article>${replies}</div>`;
   };
-  return roots.length ? roots.map((entry) => renderEntry(entry)).join('') : '<div class="discussion-empty"><b>هنوز نظری ثبت نشده است</b><span>اولین نظر یا پرسش این محصول را شما بنویسید.</span></div>';
+  return roots.length ? roots.map((entry) => renderEntry(entry)).join('') : '<div class="discussion-empty"><b>هنوز پیامی ثبت نشده است</b><span>اولین نظر یا پرسش این محصول را شما بنویسید.</span></div>';
 }
 
 /* The first product-detail renderer lived here. It was superseded by
@@ -441,8 +466,8 @@ function renderCart(cart = {}) {
   const summary = cart.summary;
   const couponValue = escapeHtml(cart.couponCode || '');
   const summaryCard = summary ? `<div class="card cart-summary"><p><span>جمع کالاها</span><b>${fmtHtml(summary.subtotal)}</b></p><p><span>تخفیف</span><b class="discount-amount">${fmtHtml(summary.discountTotal)}</b></p>${summary.couponMessage ? `<p class="coupon-state">${escapeHtml(summary.couponMessage)}</p>` : ''}<h3><span>قابل پرداخت</span><b>${fmtHtml(summary.finalAmount)}</b></h3></div>` : '';
-  const cartRows = currentItems.map((item) => `<div class="card cart-item"><a href="/product?slug=${escapeHtml(item.product.slug)}"><img class="thumb" src="${escapeHtml(item.product.thumbnail || '/img-placeholder.svg')}"></a><div><h3><a href="/product?slug=${escapeHtml(item.product.slug)}">${escapeHtml(item.product.title)}</a></h3><p class="price">${fmtHtml(activePrice(item.product))}</p><p>${escapeHtml(item.variantSku || '')}</p></div><button class="btn ghost" data-save-later="${item.product._id}" data-variant-sku="${escapeHtml(item.variantSku || '')}">خرید بعدی</button><button class="btn ghost" data-cart-remove="${item.product._id}">حذف</button></div>`).join('');
-  const laterRows = laterItems.map((item) => `<div class="card cart-item"><a href="/product?slug=${escapeHtml(item.product.slug)}"><img class="thumb" src="${escapeHtml(item.product.thumbnail || '/img-placeholder.svg')}"></a><div><h3><a href="/product?slug=${escapeHtml(item.product.slug)}">${escapeHtml(item.product.title)}</a></h3><p>${escapeHtml(item.variantSku || '')}</p></div><button class="btn" data-move-cart="${item.product._id}" data-variant-sku="${escapeHtml(item.variantSku || '')}">انتقال به سبد فعلی</button></div>`).join('');
+  const cartRows = currentItems.map((item) => `<div class="card cart-item"><a href="/product/${escapeHtml(item.product.slug)}"><img class="thumb" src="${escapeHtml(item.product.thumbnail || '/img-placeholder.svg')}"></a><div><h3><a href="/product/${escapeHtml(item.product.slug)}">${escapeHtml(item.product.title)}</a></h3><p class="price">${fmtHtml(activePrice(item.product))}</p><p>${escapeHtml(item.variantSku || '')}</p></div><button class="btn ghost" data-save-later="${item.product._id}" data-variant-sku="${escapeHtml(item.variantSku || '')}">خرید بعدی</button><button class="btn ghost" data-cart-remove="${item.product._id}">حذف</button></div>`).join('');
+  const laterRows = laterItems.map((item) => `<div class="card cart-item"><a href="/product/${escapeHtml(item.product.slug)}"><img class="thumb" src="${escapeHtml(item.product.thumbnail || '/img-placeholder.svg')}"></a><div><h3><a href="/product/${escapeHtml(item.product.slug)}">${escapeHtml(item.product.title)}</a></h3><p>${escapeHtml(item.variantSku || '')}</p></div><button class="btn" data-move-cart="${item.product._id}" data-variant-sku="${escapeHtml(item.variantSku || '')}">انتقال به سبد فعلی</button></div>`).join('');
   return `<div class="cart-tabs"><a class="btn" href="#currentCart">سبد خرید فعلی</a><a class="btn secondary" href="#nextCart">سبد خرید بعدی</a></div><div class="cart-stage"><section id="currentCart" class="list cart-panel">${currentItems.length ? `<form id="couponForm" class="card row"><input class="input" name="couponCode" placeholder="کد تخفیف" value="${couponValue}"><button class="btn">اعمال کد</button></form>${cartRows}${summaryCard}<a class="btn" href="/checkout">ثبت سفارش</a>` : '<div class="card">سبد خرید فعلی شما خالی است</div>'}</section><section id="nextCart" class="list cart-panel">${laterItems.length ? laterRows : '<div class="card">سبد خرید بعدی خالی است</div>'}</section></div>`;
 }
 
@@ -485,8 +510,8 @@ function renderCartWithVolumes(cart = {}) {
     return `<article class="card cart-item cart-line${blocked ? ' is-unavailable' : ''}"${blocked ? ' aria-describedby="cartUnavailable-' + id + '"' : ''} data-cart-line="${id}" data-variant-sku="${sku}">
       ${meta.outOfStock ? `<p class="cart-line-unavailable" id="cartUnavailable-${id}" role="alert">موجودی این محصول به اتمام رسیده</p>` : ''}
       ${meta.overStock ? `<p class="cart-line-unavailable" id="cartUnavailable-${id}" role="alert">تنها ${meta.stock.toLocaleString('fa-IR')} عدد از این محصول موجود است</p>` : ''}
-      <a class="cart-line-media" href="/product?slug=${escapeHtml(item.product.slug)}"><img class="thumb" src="${escapeHtml(meta.image)}" alt="${escapeHtml(item.product.title || 'محصول')}" loading="lazy" decoding="async" data-image-fallback="/img-placeholder.svg"></a>
-      <div class="cart-line-info"><h3><a href="/product?slug=${escapeHtml(item.product.slug)}">${escapeHtml(item.product.title)}</a></h3><p class="cart-volume"><span>حجم انتخاب‌شده</span><b>${escapeHtml(meta.volume)}</b></p><p class="cart-stock">${meta.stock > 0 ? `${meta.stock.toLocaleString('fa-IR')} عدد موجود` : 'ناموجود'}</p></div>
+      <a class="cart-line-media" href="/product/${escapeHtml(item.product.slug)}"><img class="thumb" src="${escapeHtml(meta.image)}" alt="${escapeHtml(item.product.title || 'محصول')}" loading="lazy" decoding="async" data-image-fallback="/img-placeholder.svg"></a>
+      <div class="cart-line-info"><h3><a href="/product/${escapeHtml(item.product.slug)}">${escapeHtml(item.product.title)}</a></h3><p class="cart-volume"><span>حجم انتخاب‌شده</span><b>${escapeHtml(meta.volume)}</b></p><p class="cart-stock">${meta.stock > 0 ? `${meta.stock.toLocaleString('fa-IR')} عدد موجود` : 'ناموجود'}</p></div>
       <div class="cart-line-unit"><small>قیمت واحد</small><b>${fmtHtml(meta.price)}</b></div>
       <!-- The same coalescing stepper the product cards use, so a burst of taps
            here is one request too. data-variant-fixed is what keeps this line
@@ -506,7 +531,7 @@ function renderCartWithVolumes(cart = {}) {
   }).join('');
   const laterRows = laterItems.map((item) => {
     const meta = itemMeta(item);
-    return `<article class="card cart-item saved-cart-line${meta.outOfStock ? ' is-unavailable' : ''}"><a class="cart-line-media" href="/product?slug=${escapeHtml(item.product.slug)}"><img class="thumb" src="${escapeHtml(meta.image)}" alt="${escapeHtml(item.product.title || 'محصول')}" loading="lazy" decoding="async" data-image-fallback="/img-placeholder.svg"></a>${meta.outOfStock ? '<p class="cart-line-unavailable" role="status">موجودی این محصول به اتمام رسیده</p>' : ''}<div class="cart-line-info"><h3>${escapeHtml(item.product.title)}</h3><p class="cart-volume"><span>حجم</span><b>${escapeHtml(meta.volume)}</b></p></div><button class="btn" type="button" data-move-cart="${item.product._id}" data-variant-sku="${escapeHtml(item.variantSku || '')}"${meta.outOfStock ? ' disabled' : ''}>انتقال به سبد فعلی</button></article>`;
+    return `<article class="card cart-item saved-cart-line${meta.outOfStock ? ' is-unavailable' : ''}"><a class="cart-line-media" href="/product/${escapeHtml(item.product.slug)}"><img class="thumb" src="${escapeHtml(meta.image)}" alt="${escapeHtml(item.product.title || 'محصول')}" loading="lazy" decoding="async" data-image-fallback="/img-placeholder.svg"></a>${meta.outOfStock ? '<p class="cart-line-unavailable" role="status">موجودی این محصول به اتمام رسیده</p>' : ''}<div class="cart-line-info"><h3>${escapeHtml(item.product.title)}</h3><p class="cart-volume"><span>حجم</span><b>${escapeHtml(meta.volume)}</b></p></div><button class="btn" type="button" data-move-cart="${item.product._id}" data-variant-sku="${escapeHtml(item.variantSku || '')}"${meta.outOfStock ? ' disabled' : ''}>انتقال به سبد فعلی</button></article>`;
   }).join('');
   // Discount codes are entered during checkout now, so the cart has no coupon
   // box. The code itself still lives on the cart server-side and is still
@@ -514,10 +539,13 @@ function renderCartWithVolumes(cart = {}) {
   const blockingNotice = hasBlockingItems
     ? `<div class="card cart-blocking-notice" role="alert"><b>یکی از کالاهای سبد شما موجود نیست</b><p>برای ادامه خرید، کالاهای ناموجود را حذف کنید یا به «خریدهای بعدی» منتقل کنید.</p></div>`
     : '';
+  const checkoutEnabled = cart.checkoutEnabled !== false;
   const checkoutAction = summary
     ? (hasBlockingItems
       ? '<button class="btn cart-checkout-action" type="button" disabled aria-describedby="cartBlockingHint">ادامه و ثبت سفارش</button><p class="cart-checkout-hint" id="cartBlockingHint">تا زمانی که کالای ناموجود در سبد باشد، امکان ثبت سفارش نیست.</p>'
-      : '<a class="btn cart-checkout-action" href="/checkout">ادامه و ثبت سفارش</a>')
+      : (checkoutEnabled
+        ? '<a class="btn cart-checkout-action" href="/checkout">ادامه و ثبت سفارش</a>'
+        : '<button class="btn cart-checkout-action" type="button" data-checkout-disabled="true">ادامه و ثبت سفارش</button>'))
     : '';
   return `<div class="cart-tabs" aria-label="بخش‌های سبد خرید"><a class="btn" href="#currentCart">سبد خرید فعلی</a><a class="btn secondary" href="#nextCart">خریدهای بعدی</a></div><div class="cart-stage"><section id="currentCart" class="list cart-panel">${currentItems.length ? `${summaryError ? `<div class="card cart-summary-error" role="alert">${summaryError}</div>` : ''}${blockingNotice}${cartRows}${summaryCard}${checkoutAction}` : '<div class="card cart-empty-state" role="status"><b>سبد خرید شما خالی است</b><a class="btn" href="/products">مشاهده محصولات</a></div>'}</section><section id="nextCart" class="list cart-panel">${laterItems.length ? laterRows : '<div class="card cart-empty-state" role="status">محصولی برای خرید بعدی ذخیره نشده است</div>'}</section></div>`;
 }
@@ -658,7 +686,14 @@ function renderProductDetailWithVolumes(data, state = {}) {
   }).join('');
   const singleVariant = variants.length === 1 ? variants[0] : null;
   const purchaseSelector = variants.length > 1
-    ? `<div class="volume-purchase-box"><label for="variantSku"><span>حجم محصول</span></label><select class="input volume-select" id="variantSku" required><option value="">یک حجم را انتخاب کنید</option>${volumeOptions}</select></div>`
+    ? `<div class="volume-purchase-box cv-volume-anchor" data-volume-anchor>
+        <label for="variantSku"><span>حجم محصول</span></label>
+        <button type="button" class="input cv-volume-trigger" data-volume-trigger aria-haspopup="listbox" aria-expanded="false">
+          <span class="cv-volume-trigger-text" data-volume-trigger-text>یک حجم را انتخاب کنید</span>
+          <svg class="cv-volume-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+        </button>
+        <select class="input volume-select cv-volume-native" id="variantSku" tabindex="-1" aria-hidden="true" required><option value="">یک حجم را انتخاب کنید</option>${volumeOptions}</select>
+      </div>`
     : singleVariant
       ? `<div class="volume-purchase-box volume-single"><span>حجم محصول</span><b>${escapeHtml(singleVariant.capacity || singleVariant.title || singleVariant.sku)}</b><input id="variantSku" type="hidden" value="${escapeHtml(singleVariant.sku || '')}"></div>`
       : `<div class="volume-purchase-box volume-single"><span>حجم محصول</span><b>${escapeHtml(volumeSpec)}</b></div>`;
@@ -692,25 +727,29 @@ function renderProductDetailWithVolumes(data, state = {}) {
     <div id="smartBundle" data-product-id="${id}"></div>
     <section class="card product-description product-section-card"><header class="product-section-head"><span>معرفی محصول</span><h2>توضیحات محصول</h2></header><div class="product-description-copy">${richProductText(product.description)}</div></section>
     <section class="related-products-section"><div class="section-title"><h2>محصولات مرتبط</h2><a href="/products">مشاهده همه محصولات</a></div><div class="grid related-grid">${productGrid(data.related || [], state, 'محصول مرتبطی وجود ندارد')}</div></section>
-    <!-- One card, not two. The page used to split the star form and the rated
-         reviews into one section and the question thread into another; to a
-         shopper both are "the comments", so finding either meant scrolling
-         past the other. The read-only average still sits up beside the
-         price. -->
     <section class="card product-reviews-section product-section-card" id="productReviews">
-      <header class="product-section-head"><span>گفت‌وگوی محصول</span><h2>نظرات و پرسش‌ها</h2></header>
-      <div class="review-layout">
-        <div class="review-overview">${renderReviewForm(data)}</div>
-        ${renderProductReviews(data.reviews, product)}
-      </div>
-      <div class="qa-layout" id="productDiscussions">
-        <div class="discussion-head"><h3>پرسش‌ها و گفت‌وگو</h3><p class="muted">اگر درباره این محصول سوالی دارید یا نکته‌ای برای گفتن، همین‌جا بنویسید.</p></div>
+      <header class="product-section-head"><span>نظرات خریداران و پرسش‌ها</span><h2>پرسش و گفت‌وگو</h2></header>
+      <div class="qa-layout qa-layout--unified" id="productDiscussions">
+        <div class="discussion-head">
+          <p class="muted">تجربه خرید، دیدگاه یا پرسش خود را درباره این محصول بنویسید.${data.canReview ? ' به‌عنوان خریدار این محصول می‌توانید امتیاز ستاره‌ای نیز ثبت کنید.' : ''}</p>
+        </div>
         <div class="discussion-list">${discussionRows}</div>
         <form id="discussionForm" class="list discussion-form">
           <label for="productDiscussion">نظر یا پرسش شما</label>
-          <textarea class="input" id="productDiscussion" name="message" placeholder="متن خود را بنویسید" required minlength="3" maxlength="1000"></textarea>
+          <textarea class="input" id="productDiscussion" name="message" placeholder="متن نظر یا پرسش خود را بنویسید" required minlength="3" maxlength="1000"></textarea>
+          ${data.canReview ? `<fieldset class="review-stars-input discussion-rating-field">
+            <legend>امتیاز شما به این محصول <small>(ویژه خریداران — اختیاری)</small></legend>
+            <div class="review-star-row" data-review-stars data-rating="${Number(data.myReview?.rating || 0)}">
+              ${[1, 2, 3, 4, 5].map((value) => `<label class="review-star-option">
+                <input type="radio" name="rating" value="${value}" ${Number(data.myReview?.rating || 0) === value ? 'checked' : ''}>
+                <span class="rating-star" aria-hidden="true"></span>
+                <span class="sr-only">${value.toLocaleString('fa-IR')} ستاره</span>
+              </label>`).join('')}
+            </div>
+            <small class="discussion-rating-word" data-review-word>${Number(data.myReview?.rating || 0) ? `${Number(data.myReview.rating).toLocaleString('fa-IR')} از ۵ ستاره` : 'برای ثبت امتیاز، ستاره‌ها را انتخاب کنید'}</small>
+          </fieldset>` : ''}
           <label class="discussion-question-check"><input type="checkbox" name="isQuestion"><span>سوالی در مورد محصول نوشتید؟</span></label>
-          <button class="btn">ثبت پیام</button>
+          <button class="btn" type="submit">ثبت پیام</button>
         </form>
       </div>
     </section>`;

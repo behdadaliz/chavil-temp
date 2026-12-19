@@ -1,3 +1,4 @@
 process.env.NODE_ENV = process.env.NODE_ENV || 'development';
 
-require('../server');
+const app = require('../server');
+app.startServer();

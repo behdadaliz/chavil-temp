@@ -10,6 +10,10 @@ class AppError extends Error {
     this.statusCode = statusCode;
     this.isOperational = true;
     if (details && details.field) this.field = String(details.field);
+    if (details && details.errorCode) this.errorCode = String(details.errorCode);
+    if (details && typeof details.hasAlternativeGateway === 'boolean') {
+      this.hasAlternativeGateway = details.hasAlternativeGateway;
+    }
   }
 }
 module.exports = AppError;

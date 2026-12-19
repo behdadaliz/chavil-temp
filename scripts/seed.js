@@ -35,11 +35,11 @@ async function seed() {
         referralCode: 'ADMIN'
       }
     },
-    { upsert: true, new: true, runValidators: true }
+    { upsert: true, returnDocument: 'after', runValidators: true }
   );
   await Wallet.findOneAndUpdate({ user: admin._id }, { user: admin._id }, { upsert: true });
-  const brand = await Brand.findOneAndUpdate({ slug: 'chavill' }, { title: 'چویل', slug: 'chavill', visible: true, description: 'برند اختصاصی فروشگاه چویل' }, { upsert: true, new: true });
-  const category = await Category.findOneAndUpdate({ slug: 'popular' }, { title: 'محصولات محبوب', slug: 'popular', visible: true, order: 1 }, { upsert: true, new: true });
+  const brand = await Brand.findOneAndUpdate({ slug: 'chavill' }, { title: 'چویل', slug: 'chavill', visible: true, description: 'برند اختصاصی فروشگاه چویل' }, { upsert: true, returnDocument: 'after' });
+  const category = await Category.findOneAndUpdate({ slug: 'popular' }, { title: 'محصولات محبوب', slug: 'popular', visible: true, order: 1 }, { upsert: true, returnDocument: 'after' });
   await ShippingMethod.findOneAndUpdate({ title: 'ارسال استاندارد' }, { title: 'ارسال استاندارد', cost: 79000, freeShippingMinimum: 1500000, estimatedDays: '۲ تا ۴ روز کاری', active: true, order: 1 }, { upsert: true });
   await StoreSetting.findOneAndUpdate({ key: 'maintenanceMode' }, { key: 'maintenanceMode', value: false, public: true }, { upsert: true });
   await HomepageBanner.findOneAndUpdate({ title: 'فروش ویژه چویل' }, { title: 'فروش ویژه چویل', subtitle: 'پیشنهادهای محدود برای خریدی هوشمندانه', link: '/products.html?flash=true', active: true, order: 1 }, { upsert: true });

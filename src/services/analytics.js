@@ -217,7 +217,9 @@ function analyticsMiddleware(AnalyticsEvent) {
       hour: new Date().getHours()
     };
     res.on('finish', () => {
-      if (res.statusCode < 400) AnalyticsEvent.create(event).catch(() => {});
+      if (res.statusCode < 400 && (!AnalyticsEvent.db || AnalyticsEvent.db.readyState === 1)) {
+        AnalyticsEvent.create(event).catch(() => {});
+      }
     });
     next();
   };

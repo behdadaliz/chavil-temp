@@ -117,16 +117,9 @@ const pageTemplates = {
       <main id="app-root" class="container section" data-page="home" data-hydrate-api="/api/home">
         ${botanicalSprite()}
         <!--HOME_HERO-->
-        <!-- First on the page, and hidden until there is something in it. A
-             section headed «پیشنهاد ویژه» that is empty is worse than no
-             section: it promises an offer and then shows a placeholder. The
-             client reveals it only once the payload has cards, and hides it
-             again when the last countdown runs out. -->
+        <section class="section home-strip-section">${botanicalHeading('دسته‌بندی‌ها')}<div id="homeCategories" class="grid home-scroll-strip">${skeletonCategories(6)}</div></section>
+        <section class="section home-strip-section" id="discountedSection" hidden>${botanicalHeading('تخفیف‌دارها', '/products?discounted=true')}<div id="discounted" class="grid home-scroll-strip">${skeletonCards(5, 'home-product-card')}</div></section>
         <section class="section home-flash-section" id="flashSaleSection" hidden>
-          <!-- The label, the clock and the button sit OUTSIDE the card that
-               holds the products -- first in the source, so in an RTL page they
-               land on the right of it. They describe the container; putting
-               them inside would make them look like part of its contents. -->
           <aside class="home-flash-aside">
             <h2 class="home-flash-label">پیشنهاد ویژه</h2>
             <div class="home-flash-timer" data-flash-timer>
@@ -139,11 +132,8 @@ const pageTemplates = {
             <div id="flashSale" class="grid home-scroll-strip">${skeletonCards(4, 'home-product-card')}</div>
           </div>
         </section>
-        <section class="section home-strip-section">${botanicalHeading('دسته‌بندی‌ها')}<div id="homeCategories" class="grid home-scroll-strip">${skeletonCategories(6)}</div></section>
-        <section class="section home-strip-section">${botanicalHeading('محصولات منتخب')}<div id="featured" class="grid home-scroll-strip">${skeletonCards(5, 'home-product-card')}</div></section>
-        <section class="section home-strip-section">${botanicalHeading('جدیدترین محصولات')}<div id="newest" class="grid home-scroll-strip">${skeletonCards(5, 'home-product-card')}</div></section>
-        <section class="section home-strip-section">${botanicalHeading('پرفروش‌ترین‌ها')}<div id="bestSelling" class="grid home-scroll-strip">${skeletonCards(5, 'home-product-card')}</div></section>
-        <section class="section home-strip-section">${botanicalHeading('تخفیف‌دارها')}<div id="discounted" class="grid home-scroll-strip">${skeletonCards(5, 'home-product-card')}</div></section>
+        <section class="section home-strip-section">${botanicalHeading('جدیدترین محصولات', '/products?sort=newest')}<div id="newest" class="grid home-scroll-strip">${skeletonCards(5, 'home-product-card')}</div></section>
+        <section class="section home-strip-section">${botanicalHeading('پرفروش‌ترین‌ها', '/products?sort=bestselling')}<div id="bestSelling" class="grid home-scroll-strip">${skeletonCards(5, 'home-product-card')}</div></section>
         <section id="newsletter" class="card home-newsletter" hidden>
           <div><h2>از تخفیف‌ها و محصولات جدید باخبر شوید</h2><p class="muted">با عضویت در خبرنامه، محصولات جدید و تخفیف‌های چویل را دریافت کنید.</p></div>
           <button class="btn" id="newsletterJoinButton" type="button">عضویت در خبرنامه</button>
@@ -186,41 +176,54 @@ const pageTemplates = {
   '/product': { title: 'مشخصات و قیمت محصول | چویل', description: 'مشاهده مشخصات، تصاویر، قیمت، موجودی و حجم‌های قابل سفارش محصولات چویل.', api: '/api/products/:slug', body: '<main id="app-root" class="container section product-page" data-page="product"><div id="detail"></div></main>' },
   '/cart': { title: 'سبد خرید | چویل', description: 'مدیریت سبد خرید فعلی و بعدی در چویل.', api: '/api/cart', body: '<main id="app-root" class="container section commerce-page" data-page="cart" data-hydrate-api="/api/cart"><header class="page-heading compact"><div><span class="panel-eyebrow">خرید شما</span><h1>سبد خرید</h1></div><a class="page-heading-link" href="/products">ادامه خرید</a></header><div id="cart" class="list" aria-live="polite"></div></main>' },
   '/checkout': { title: 'تسویه حساب | چویل', description: 'ثبت و تأیید نهایی سفارش در چویل.', api: '/api/checkout/prefill', body: `<main id="app-root" class="container section commerce-page checkout-page-shell" data-page="checkout" data-hydrate-api="/api/checkout/prefill">
-      <header class="checkout-page-head"><div><span class="panel-eyebrow">مرحله پایانی خرید</span><h1>تکمیل خرید</h1><p>نشانی تحویل، روش ارسال و روش پرداخت را بررسی کنید و سفارش را ثبت کنید.</p></div><a class="page-heading-link" href="/cart">بازگشت به سبد</a></header>
-      <!-- Where you are, and what is left. The sections below were already
-           numbered, but nothing told someone part-way down how much of the
-           checkout was still ahead of them. -->
+      <header class="checkout-page-head"><div><span class="panel-eyebrow">مرحله پایانی خرید</span><h1>تکمیل خرید</h1><p>اطلاعات ارسال، باکس بسته‌بندی و روش پرداخت را به ترتیب بررسی کنید.</p></div><a class="page-heading-link" href="/cart">بازگشت به سبد</a></header>
       <ol class="checkout-progress" id="checkoutProgress" aria-label="مراحل تکمیل خرید">
-        <li class="checkout-progress-step" data-progress-step="address"><span class="checkout-progress-mark" aria-hidden="true">۱</span><b>نشانی</b></li>
-        <li class="checkout-progress-step" data-progress-step="shipping"><span class="checkout-progress-mark" aria-hidden="true">۲</span><b>ارسال</b></li>
+        <li class="checkout-progress-step is-current" data-progress-step="shipping" aria-current="step"><span class="checkout-progress-mark" aria-hidden="true">۱</span><b>اطلاعات ارسال</b></li>
+        <li class="checkout-progress-step" data-progress-step="boxes"><span class="checkout-progress-mark" aria-hidden="true">۲</span><b>انتخاب باکس</b></li>
         <li class="checkout-progress-step" data-progress-step="payment"><span class="checkout-progress-mark" aria-hidden="true">۳</span><b>پرداخت</b></li>
       </ol>
-      <form id="checkoutForm" class="checkout-experience" novalidate>
-        <ol class="checkout-steps">
-          <li class="checkout-step"><header class="checkout-step-head"><span class="checkout-step-number" aria-hidden="true">۱</span><div><span class="checkout-step-eyebrow">گیرنده</span><h2>نشانی تحویل</h2><p>سفارش به این نشانی ارسال می‌شود.</p></div></header><div class="checkout-fields form-row"><label class="checkout-field"><span class="form-cap">نام گیرنده</span><input name="receiverName" class="input" autocomplete="name" required></label><label class="checkout-field"><span class="form-cap">شماره موبایل گیرنده</span><input name="mobile" class="input" inputmode="tel" dir="ltr" autocomplete="tel" required></label><label class="checkout-field"><span class="form-cap">استان</span><input name="province" class="input" autocomplete="address-level1"></label><label class="checkout-field"><span class="form-cap">شهر</span><input name="city" class="input" autocomplete="address-level2" required></label><label class="checkout-field"><span class="form-cap">کد پستی</span><input name="postalCode" class="input" inputmode="numeric" dir="ltr" autocomplete="postal-code"></label><label class="checkout-field checkout-field-wide"><span class="form-cap">نشانی کامل</span><textarea name="line" class="input" required></textarea></label><label class="checkout-field checkout-field-wide"><span class="form-cap">یادداشت برای بخش ارسال</span><textarea name="customerNote" class="input"></textarea><small class="form-under">اختیاری؛ مثلاً ساعت مناسب تحویل</small></label></div></li>
-          <li class="checkout-step"><header class="checkout-step-head"><span class="checkout-step-number" aria-hidden="true">۲</span><div><span class="checkout-step-eyebrow">ارسال</span><h2>روش ارسال</h2><p>هزینه ارسال پس از انتخاب روش محاسبه می‌شود.</p></div></header><div class="checkout-fields form-row"><label class="checkout-field checkout-field-wide"><span class="form-cap">روش ارسال</span><select name="shippingMethod" class="input" required><option value="">انتخاب روش ارسال</option></select></label></div></li>
-          <li class="checkout-step"><header class="checkout-step-head"><span class="checkout-step-number" aria-hidden="true">۳</span><div><span class="checkout-step-eyebrow">تخفیف</span><h2>کد تخفیف</h2></div></header><div class="checkout-fields form-row"><label class="checkout-field"><span class="form-cap">کد تخفیف</span><input name="couponCode" class="input"><small class="form-under">اگر کد ندارید این بخش را خالی بگذارید</small></label></div></li>
-          <li class="checkout-step"><header class="checkout-step-head"><span class="checkout-step-number" aria-hidden="true">۴</span><div><span class="checkout-step-eyebrow">پرداخت</span><h2>روش پرداخت</h2></div></header><div class="checkout-fields form-row"><label class="checkout-field checkout-field-wide"><span class="form-cap">روش پرداخت</span><select name="paymentMethod" class="input"><option value="zarinpal">پرداخت مستقیم زرین‌پال</option><option value="wallet">پرداخت با کیف پول</option><option value="mixed">پرداخت ترکیبی؛ ابتدا کیف پول سپس درگاه</option></select></label></div></li>
-        </ol>
+      <div class="checkout-layout-grid">
+        <div class="checkout-main-column">
+          <form id="checkoutForm" class="checkout-experience" data-checkout-stage="shipping" novalidate>
+            <ol class="checkout-steps">
+              <li class="checkout-step">
+                <header class="checkout-step-head"><span class="checkout-step-number" aria-hidden="true">۱</span><div><span class="checkout-step-eyebrow">گیرنده و ارسال</span><h2>اطلاعات ارسال</h2><p>نشانی تحویل و روش ارسال سفارش را مشخص کنید.</p></div></header>
+                <div class="checkout-fields form-row" data-iran-location-group data-required="true">
+                  <label class="checkout-field"><span class="form-cap">نام گیرنده</span><input name="receiverName" class="input" autocomplete="name" required></label>
+                  <label class="checkout-field"><span class="form-cap">شماره موبایل گیرنده</span><input name="mobile" class="input" inputmode="tel" dir="ltr" autocomplete="tel" required></label>
+                  <div class="checkout-field"><span class="form-cap">استان</span><div data-iran-province-slot data-field-name="province"></div></div>
+                  <div class="checkout-field"><span class="form-cap">شهر</span><div data-iran-city-slot data-field-name="city"></div></div>
+                  <label class="checkout-field"><span class="form-cap">کد پستی</span><input name="postalCode" class="input" inputmode="numeric" dir="ltr" autocomplete="postal-code"></label>
+                  <label class="checkout-field checkout-field-wide"><span class="form-cap">نشانی کامل</span><textarea name="line" class="input" required></textarea></label>
+                  <label class="checkout-field checkout-field-wide"><span class="form-cap">یادداشت برای بخش ارسال</span><textarea name="customerNote" class="input"></textarea><small class="form-under">اختیاری؛ مثلاً ساعت مناسب تحویل</small></label>
+                  <label class="checkout-field checkout-field-wide checkout-shipping-inline"><span class="form-cap">روش ارسال</span><select name="shippingMethod" class="input" required><option value="">انتخاب روش ارسال</option></select></label>
+                </div>
+              </li>
+              <li class="checkout-step checkout-step-extra">
+                <header class="checkout-step-head"><span class="checkout-step-number" aria-hidden="true">✦</span><div><span class="checkout-step-eyebrow">تخفیف و پرداخت</span><h2>کد تخفیف و روش پرداخت</h2></div></header>
+                <div class="checkout-fields form-row">
+                  <label class="checkout-field"><span class="form-cap">کد تخفیف</span><input name="couponCode" class="input"><small class="form-under">اگر کد ندارید این بخش را خالی بگذارید</small></label>
+                  <label class="checkout-field"><span class="form-cap">روش پرداخت</span><select name="paymentMethod" class="input"><option value="zarinpal">پرداخت مستقیم زرین‌پال</option><option value="wallet">پرداخت با کیف پول</option><option value="mixed">پرداخت ترکیبی؛ ابتدا کیف پول سپس درگاه</option></select></label>
+                </div>
+              </li>
+            </ol>
+          </form>
+          <section id="checkoutBoxStep" class="card list checkout-box-step" hidden></section>
+          <section id="checkoutConfirm" class="card list checkout-confirm" hidden></section>
+        </div>
         <aside class="checkout-aside">
           <section class="card checkout-summary" id="checkoutSummary" aria-live="polite">
             <h2>خلاصه سفارش</h2>
             <div class="checkout-summary-body" data-checkout-summary><p class="muted">در حال محاسبه مبلغ سفارش…</p></div>
           </section>
-          <button class="btn checkout-continue" type="submit">بازبینی و ادامه پرداخت</button>
-          <!-- Only things that are actually true of this shop: the gateway is
-               Zarinpal, and a return can be requested once an order has
-               shipped or been delivered (src/routes/api.js, POST /returns). No
-               delivery window is claimed unless the chosen shipping method
-               carries one, which is why that line is filled in from the data
-               rather than written here. -->
+          <button class="btn checkout-continue" type="submit" form="checkoutForm" data-checkout-primary-cta>انتخاب باکس</button>
           <ul class="checkout-assurances">
             <li class="checkout-secure-note">پرداخت از طریق درگاه امن زرین‌پال انجام می‌شود.</li>
             <li data-delivery-estimate hidden></li>
             <li>پس از تحویل سفارش، امکان ثبت درخواست مرجوعی از حساب کاربری وجود دارد.</li>
           </ul>
         </aside>
-      </form>
+      </div>
     </main>` },
   '/contact': { title: 'پشتیبانی | چویل', description: 'شروع گفت‌وگوی پشتیبانی و ارسال فایل برای تیم چویل.', api: '/api/contact/tickets', body: `<main id="app-root" class="container section support-page" data-page="contact"><div class="support-page-shell"><section id="supportStart" class="card support-start"><header class="support-start-head"><div><span class="panel-eyebrow">پشتیبانی چویل</span><h1>چه مشکلی پیش آمده؟</h1><p class="muted">موضوع و توضیحات را بنویسید؛ ادامه گفت‌وگو در همین صفحه نمایش داده می‌شود.</p></div><span class="support-availability"><i></i> پاسخ‌گویی فعال</span></header><form id="contactForm" class="support-start-form"><div class="support-contact-grid"><label><span>نام و نام خانوادگی</span><input class="input" name="fullName" placeholder="نام شما" required></label><label><span>شماره موبایل</span><input class="input" name="mobile" placeholder="مثلاً ۰۹۱۲۱۲۳۴۵۶۷"></label><label><span>ایمیل</span><input class="input" name="email" type="email" placeholder="name@example.com"></label><label><span>موضوع تیکت</span><input class="input" name="subject" placeholder="خلاصه مشکل" required></label></div><label class="contact-message-field"><span>توضیحات</span><textarea class="input contact-message" name="message" placeholder="مشکل یا درخواست خود را کامل توضیح دهید" rows="7" maxlength="3000" required></textarea></label><div class="support-form-footer"><div class="support-file-picker"><span class="support-file-label">پیوست اختیاری</span><label class="support-file-control"><input type="file" name="attachments" multiple data-file-input><span class="support-file-button">انتخاب فایل</span><span class="support-file-status" data-file-status>فایلی انتخاب نشده</span></label></div><button class="btn" type="submit">شروع گفت‌وگو</button></div></form></section><div id="supportChat" aria-live="polite"></div></div></main>` },
   '/login': { title: 'ورود | چویل', description: 'ورود امن به حساب کاربری چویل.', body: `<main id="app-root" class="container section auth-page" data-page="login"><section class="auth-shell"><header class="auth-head"><span class="panel-eyebrow">حساب چویل</span><h1>ورود</h1><p>برای دیدن سفارش‌ها و ادامه خرید وارد حساب شوید.</p></header><form id="loginForm" class="card list auth-card" method="post" action="/api/auth/login" autocomplete="on"><label class="field-label"><span>موبایل، ایمیل یا نام کاربری</span><input name="identity" class="input" placeholder="اطلاعات ورود" autocomplete="username" required></label><label class="field-label"><span>رمز عبور</span><input name="password" type="password" class="input" placeholder="رمز عبور" autocomplete="current-password" required></label><label class="check-row login-remember"><input name="rememberMe" type="checkbox" value="true"> مرا به خاطر بسپار</label><button class="btn auth-submit" type="submit">ورود به حساب</button><div class="auth-links"><a href="/register">ساخت حساب جدید</a><button class="auth-text-button" type="button" data-forgot-password>فراموشی رمز عبور</button></div></form></section></main>` },
@@ -345,9 +348,11 @@ function botanicalSprite() {
 // Section heading: the title is real HTML text so the browser applies Arabic-script
 // shaping and bidi reordering to it. The SVG carries decoration only - iOS Safari does
 // not shape or reorder Persian inside SVG <text>, which scrambled the old wordmarks.
-function botanicalHeading(title) {
+function botanicalHeading(title, viewAllHref = '') {
   const leaf = (side) => `<svg class="strip-title-leaf strip-title-leaf--${side}" viewBox="6 17 112 43" aria-hidden="true" focusable="false"><use href="#cvSprig"/></svg>`;
-  return `<h2 class="strip-title">${leaf('start')}<span class="strip-title-text">${escapeHtml(title)}</span>${leaf('end')}</h2>`;
+  const heading = `<h2 class="strip-title">${leaf('start')}<span class="strip-title-text">${escapeHtml(title)}</span>${leaf('end')}</h2>`;
+  if (!viewAllHref) return heading;
+  return `<div class="strip-section-head">${heading}<a class="strip-view-all" href="${escapeHtml(viewAllHref)}"><span>مشاهده همه</span><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19 12H5m6 6-6-6 6-6"/></svg></a></div>`;
 }
 
 /**
@@ -458,7 +463,7 @@ function renderPageShell(path, version = 'local', options = {}) {
   <noscript><style>.shell-loader{display:none}</style></noscript>
   <title>${escapeHtml(seo.title)}</title>
 </head>
-<body data-shell="express" data-page="${escapeHtml(normalizedPath)}">
+<body data-shell="express" data-page="${escapeHtml(normalizedPath)}"${templatePath === '/admin' ? ' class="is-admin-page"' : ''}>
   <div class="shell-loader" aria-label="در حال آماده‌سازی صفحه" role="status"><span></span><span></span><span></span></div>
 ${navShell()}
   ${currencySprite()}

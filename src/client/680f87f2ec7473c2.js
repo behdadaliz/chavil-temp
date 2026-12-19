@@ -124,7 +124,7 @@ function setupFlashCountdowns() {
 
 async function loadHome() {
   const compare = encodeURIComponent(readStoredIdList('compare', 4).join(','));
-  const sections = ['hero', 'homeCategories', 'featured', 'newest', 'bestSelling', 'discounted', 'flashSale'];
+  const sections = ['hero', 'homeCategories', 'discounted', 'newest', 'bestSelling', 'flashSale'];
   sections.forEach((id) => {
     const section = document.getElementById(id);
     if (section) section.setAttribute('aria-busy', 'true');
@@ -137,30 +137,20 @@ async function loadHome() {
     });
     if (!data?.html || typeof data.html !== 'object') throw new Error('پاسخ صفحه اصلی کامل نیست');
     if (!isCurrent()) return;
-    // The server already rendered the hero into the document. Overwriting it
-    // with the identical markup would tear down and rebuild the slider for no
-    // reason -- the visible swap this SSR pass exists to remove. The marker is
-    // cleared straight after, so a later render on this page (the retry button,
-    // for one) does refresh the hero normally.
     const hero = $('#hero');
     if (hero && hero.dataset.heroRendered === 'server') delete hero.dataset.heroRendered;
     else if (hero) hero.innerHTML = data.html.hero || '';
-    $('#homeCategories').innerHTML = data.html.categories || '';
-    $('#featured').innerHTML = data.html.featured || '';
-    $('#newest').innerHTML = data.html.newest || '';
-    $('#bestSelling').innerHTML = data.html.bestSelling || '';
-    $('#discounted').innerHTML = data.html.discounted || '';
-    $('#flashSale').innerHTML = data.html.flashSale || '';
-    // Reveals the section only if something in it is actually counting down,
-    // and starts the one timer that keeps the clocks moving.
+    const hasDiscounted = Array.isArray(data.discounted) && data.discounted.length > 0 && Boolean(data.html.discounted);
+    const discountedSection = $('#discountedSection');
+    if (discountedSection) discountedSection.hidden = !hasDiscounted;
+    if ($('#discounted')) $('#discounted').innerHTML = hasDiscounted ? data.html.discounted : '';
+    if ($('#homeCategories')) $('#homeCategories').innerHTML = data.html.categories || '';
+    if ($('#newest')) $('#newest').innerHTML = data.html.newest || '';
+    if ($('#bestSelling')) $('#bestSelling').innerHTML = data.html.bestSelling || '';
+    if ($('#flashSale')) $('#flashSale').innerHTML = data.html.flashSale || '';
     setupFlashCountdowns();
     setupCampaignHeroSlider();
-    // Both of these go after «پیشنهاد ویژه» when there is one, not between it
-    // and the hero: the timed offers are the first thing the page has to say,
-    // and a quick-links bar in front of them would be the page clearing its
-    // throat first. With no live offer the section is hidden and they sit
-    // directly under the hero as before.
-    const homeLead = () => document.querySelector('#flashSaleSection:not([hidden])') || $('#hero');
+    const homeLead = () => $('#hero');
     if (!document.querySelector('.home-discovery-bar')) homeLead()?.insertAdjacentHTML('afterend', '<nav class="home-discovery-bar" aria-label="دسترسی سریع فروشگاه"><div class="home-discovery-links"><a href="/products?sort=bestselling">پرفروش‌ها</a><a href="/products?discounted=true">تخفیف‌دارها</a><a href="/products?available=true">محصولات موجود</a><a href="/compare">مقایسه</a></div></nav>');
     document.querySelector('.home-shop-intro')?.remove();
     if (!document.querySelector('.product-finder-entry')) document.querySelector('.home-discovery-bar')?.insertAdjacentHTML('afterend', '<section class="product-finder-entry"><div><h2>راهنمای انتخاب محصول</h2><p>چند مورد را انتخاب کنید تا محصول مناسب خودتان را پیدا کنید.</p></div><button class="btn" type="button" data-product-finder>شروع</button></section>');
@@ -168,11 +158,13 @@ async function loadHome() {
   } catch (error) {
     const hero = $('#hero');
     if (hero) hero.innerHTML = `<div class="card home-load-error" role="alert"><b>نمایش پیشنهادها ممکن نشد</b><p>${escapeHtml(error.message)}</p><button class="btn" type="button" data-home-retry>تلاش دوباره</button></div>`;
-    ['homeCategories', 'featured', 'newest', 'bestSelling', 'discounted', 'flashSale'].forEach((id) => {
+    ['homeCategories', 'discounted', 'newest', 'bestSelling', 'flashSale'].forEach((id) => {
       const section = document.getElementById(id);
       if (section) section.innerHTML = '';
     });
     stopFlashCountdowns();
+    const discountedSection = document.getElementById('discountedSection');
+    if (discountedSection) discountedSection.hidden = true;
     const flashSection = document.getElementById('flashSaleSection');
     if (flashSection) flashSection.hidden = true;
     return;
@@ -743,7 +735,7 @@ async function openQuickView(slug, trigger) {
         <p class="quick-view-stock ${stock > 0 ? 'is-available' : 'is-unavailable'}">${stock > 0 ? 'موجود در انبار' : 'فعلاً ناموجود'}</p>
         <div class="quick-view-actions">
           <button class="btn" type="button" ${buyAttributes} ${stock > 0 ? '' : 'disabled'}>${stock > 0 ? (variants.length > 1 ? 'انتخاب حجم' : 'افزودن به سبد') : 'ناموجود'}</button>
-          <a class="btn ghost" href="/product?slug=${encodeURIComponent(product.slug || '')}">مشاهده صفحه محصول</a>
+          <a class="btn ghost" href="/product/${encodeURIComponent(product.slug || '')}">مشاهده صفحه محصول</a>
           <!-- Compare used to sit on the card itself. The card's action row is
                three elements now, so rather than drop the feature it moved in
                here, one tap behind the same eye button. Same data-compare
@@ -887,7 +879,7 @@ async function route() {
       });
     }
   }
-  if (page === '/product') await loadProductDetail();
+  if (page === '/product' || page.startsWith('/product/')) await loadProductDetail();
   if (page === '/cart') await loadCart();
   if (page === '/checkout') await checkout();
   if (page === '/login' || page === '/register') authForms();
@@ -919,8 +911,125 @@ async function route() {
   if (page === '/contact') contactForm();
 }
 
+function closeAllVolumePopovers() {
+  document.querySelectorAll('.cv-volume-popover').forEach((el) => el.remove());
+  document.querySelectorAll('[data-volume-trigger]').forEach((btn) => btn.setAttribute('aria-expanded', 'false'));
+  document.querySelectorAll('.cv-volume-anchor.is-open').forEach((el) => el.classList.remove('is-open'));
+}
+
+function syncVolumeTriggerLabel(selectEl, triggerEl) {
+  if (!selectEl || !triggerEl) return;
+  const textEl = triggerEl.querySelector('[data-volume-trigger-text]') || triggerEl;
+  const chosen = selectEl.selectedOptions?.[0];
+  textEl.textContent = (chosen && chosen.value) ? (chosen.textContent || chosen.value) : 'یک حجم را انتخاب کنید';
+  triggerEl.classList.toggle('has-value', Boolean(chosen && chosen.value));
+}
+
+function openProductVolumePrompt(productId, select, triggerButton, options = {}) {
+  const mainSelect = $('#variantSku');
+  const stickySelect = $('#variantSkuSticky');
+  const targetSelect = select || mainSelect;
+  if (!targetSelect || targetSelect.tagName !== 'SELECT') return;
+  const listOptions = [...targetSelect.options].filter((opt) => opt.value);
+  if (!listOptions.length) {
+    toast('حجم موجودی برای این محصول یافت نشد');
+    return;
+  }
+  const anchor = targetSelect.closest('.cv-volume-anchor') || targetSelect.closest('.volume-purchase-box') || targetSelect.parentElement;
+  if (!anchor) return;
+
+  const alreadyOpen = anchor.querySelector('.cv-volume-popover');
+  const shouldAutoAdd = Boolean(options.autoAdd ?? Boolean(productId));
+  closeAllVolumePopovers();
+  if (alreadyOpen && !shouldAutoAdd) return;
+
+  if (targetSelect === mainSelect && shouldAutoAdd) {
+    const rect = anchor.getBoundingClientRect();
+    if (rect.top < 76 || rect.bottom > window.innerHeight - 80) {
+      anchor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+
+  const triggerEl = anchor.querySelector('[data-volume-trigger]');
+  if (triggerEl) {
+    triggerEl.setAttribute('aria-expanded', 'true');
+    triggerEl.classList.add('is-volume-attention');
+    setTimeout(() => triggerEl.classList.remove('is-volume-attention'), 1200);
+  }
+  anchor.classList.add('is-open');
+
+  const menu = document.createElement('div');
+  menu.className = 'cv-volume-popover';
+  menu.setAttribute('role', 'listbox');
+  menu.setAttribute('aria-label', 'انتخاب حجم محصول');
+  menu.innerHTML = `<div class="cv-volume-popover-list">${listOptions.map((opt) => {
+    const selected = opt.value === targetSelect.value;
+    const disabled = opt.disabled;
+    return `<button type="button" class="cv-volume-option${selected ? ' is-selected' : ''}" role="option" aria-selected="${selected}" ${disabled ? 'disabled' : ''} data-pick-volume="${escapeHtml(opt.value)}"><span>${escapeHtml(opt.textContent || opt.value)}</span>${selected ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>' : ''}</button>`;
+  }).join('')}</div>`;
+
+  // Auto upward flip if near bottom or inside bottom floating bar
+  const anchorRect = anchor.getBoundingClientRect();
+  const estimatedHeight = Math.min(260, listOptions.length * 46 + 16);
+  const spaceBelow = window.innerHeight - anchorRect.bottom;
+  if (targetSelect.id === 'variantSkuSticky' || (spaceBelow < estimatedHeight && anchorRect.top > estimatedHeight)) {
+    menu.classList.add('is-upward');
+  }
+
+  const closeMenu = () => {
+    document.removeEventListener('click', onOutsideClick, true);
+    document.removeEventListener('keydown', onEscape);
+    menu.remove();
+    anchor.classList.remove('is-open');
+    triggerEl?.setAttribute('aria-expanded', 'false');
+  };
+  const onOutsideClick = (evt) => {
+    if (!menu.contains(evt.target) && (!triggerEl || !triggerEl.contains(evt.target)) && evt.target !== triggerButton && evt.target !== targetSelect) {
+      closeMenu();
+    }
+  };
+  const onEscape = (evt) => {
+    if (evt.key === 'Escape') {
+      closeMenu();
+      triggerEl?.focus();
+    }
+  };
+
+  menu.addEventListener('click', async (evt) => {
+    const pick = evt.target.closest('[data-pick-volume]');
+    if (!pick || pick.disabled) return;
+    const sku = pick.dataset.pickVolume;
+    closeMenu();
+    if (mainSelect) {
+      delete mainSelect.dataset.autoAddPending;
+      mainSelect.value = sku;
+      mainSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    if (stickySelect) {
+      stickySelect.value = sku;
+      syncVolumeTriggerLabel(stickySelect, stickySelect.closest('.cv-volume-anchor')?.querySelector('[data-volume-trigger]'));
+    }
+    if (shouldAutoAdd && productId) {
+      await addCart(productId, sku, triggerButton);
+    }
+  });
+
+  anchor.append(menu);
+  setTimeout(() => document.addEventListener('click', onOutsideClick, true), 0);
+  document.addEventListener('keydown', onEscape);
+  menu.querySelector('.cv-volume-option.is-selected, .cv-volume-option:not(:disabled)')?.focus();
+}
+
+function readProductSlugFromLocation() {
+  const match = location.pathname.match(/^\/product\/([^/?#]+)\/?$/i);
+  if (match && match[1]) {
+    try { return decodeURIComponent(match[1]); } catch { return match[1]; }
+  }
+  return new URLSearchParams(location.search).get('slug') || '';
+}
+
 async function loadProductDetail() {
-  const slug = new URLSearchParams(location.search).get('slug');
+  const slug = readProductSlugFromLocation();
   if (!slug) {
     $('#detail').innerHTML = '<div class="card">محصول موردنظر مشخص نشده است.</div>';
     return;
@@ -934,15 +1043,16 @@ async function loadProductDetail() {
   rememberProduct(data.product);
   if (!isCurrent()) return;
   $('#detail').innerHTML = data.html || `<div class="card">جزئیات محصول آماده نیست.</div>`;
-  // The server-rendered preview in the shell has no compare state, so settle
-  // every compare button from local storage once the detail markup is in place.
   syncCompareButtons();
-  $('#variantSku')?.addEventListener('change', (event) => {
-    const option = event.target.selectedOptions?.[0];
+
+  const detail = $('#detail');
+  const productId = String(data.product?._id || '');
+  const mainVariantSelect = $('#variantSku');
+  const mainTrigger = detail?.querySelector('.cv-volume-anchor [data-volume-trigger]');
+  const updateSelectedVolumePricing = (selectEl) => {
+    const option = selectEl?.selectedOptions?.[0];
     const price = Number(option?.dataset.price || 0);
     if (price > 0 && $('[data-product-volume-price]')) $('[data-product-volume-price]').textContent = fmt(price);
-    // The struck price belongs to the volume on show. Left behind, it would be
-    // claiming a discount off some other volume's price.
     const was = Number(option?.dataset.was || 0);
     const strip = $('[data-product-price-was]');
     if (!strip) return;
@@ -951,24 +1061,75 @@ async function loadProductDetail() {
     if (!discounted) return;
     $('[data-product-was-amount]').textContent = fmt(was);
     $('[data-product-off]').textContent = `${Math.round(((was - price) / was) * 100).toLocaleString('fa-IR')}٪`;
+  };
+
+  if (mainVariantSelect && mainTrigger) {
+    syncVolumeTriggerLabel(mainVariantSelect, mainTrigger);
+    mainTrigger.addEventListener('click', (event) => {
+      event.preventDefault();
+      openProductVolumePrompt(productId, mainVariantSelect, mainTrigger, { autoAdd: false });
+    });
+  }
+
+  mainVariantSelect?.addEventListener('change', async (event) => {
+    const selectEl = event.target;
+    syncVolumeTriggerLabel(selectEl, mainTrigger);
+    updateSelectedVolumePricing(selectEl);
+    const pendingProductId = selectEl.dataset.autoAddPending;
+    if (pendingProductId && selectEl.value) {
+      delete selectEl.dataset.autoAddPending;
+      closeAllVolumePopovers();
+      const trigger = detail?.querySelector('.product-purchase-actions [data-cart-add]');
+      await addCart(pendingProductId, selectEl.value, trigger);
+    }
   });
-  const detail = $('#detail');
+
+  // Clean up any previous floating purchase bar & listeners
+  document.querySelectorAll('.product-mobile-purchase').forEach((el) => el.remove());
+  window.productPurchaseObserver?.disconnect();
+  window.productFooterObserver?.disconnect();
+  if (window.__chavillPurchaseScrollCleanup) {
+    window.__chavillPurchaseScrollCleanup();
+    window.__chavillPurchaseScrollCleanup = null;
+  }
+
   const purchaseActions = detail?.querySelector('.product-purchase-actions');
-  if (purchaseActions && matchMedia('(max-width: 1024px)').matches) {
+  const mainBuySection = detail?.querySelector('.product-detail-main') || purchaseActions;
+  if (purchaseActions && mainBuySection) {
     const sticky = document.createElement('aside');
     sticky.className = 'product-mobile-purchase';
     sticky.setAttribute('aria-label', 'خرید سریع محصول');
-    const selector = detail.querySelector('#variantSku');
-    if (selector) {
-      const copy = selector.cloneNode(true);
-      copy.id = 'variantSkuSticky';
-      if (copy.tagName === 'SELECT') copy.removeAttribute('required');
-      sticky.append(copy);
-      if (copy.tagName === 'SELECT') copy.addEventListener('change', () => {
-        selector.value = copy.value;
-        selector.dispatchEvent(new Event('change', { bubbles: true }));
-      });
-      selector.addEventListener('change', () => { copy.value = selector.value; });
+    if (mainVariantSelect) {
+      if (mainVariantSelect.tagName === 'SELECT') {
+        const anchor = document.createElement('div');
+        anchor.className = 'cv-volume-anchor cv-volume-anchor--sticky';
+        anchor.setAttribute('data-volume-anchor', '');
+        const triggerCopy = document.createElement('button');
+        triggerCopy.type = 'button';
+        triggerCopy.className = 'input cv-volume-trigger';
+        triggerCopy.setAttribute('data-volume-trigger', '');
+        triggerCopy.setAttribute('aria-haspopup', 'listbox');
+        triggerCopy.setAttribute('aria-expanded', 'false');
+        triggerCopy.innerHTML = `<span class="cv-volume-trigger-text" data-volume-trigger-text>یک حجم را انتخاب کنید</span><svg class="cv-volume-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>`;
+        const copy = mainVariantSelect.cloneNode(true);
+        copy.id = 'variantSkuSticky';
+        copy.removeAttribute('required');
+        anchor.append(triggerCopy, copy);
+        sticky.append(anchor);
+        syncVolumeTriggerLabel(copy, triggerCopy);
+        triggerCopy.addEventListener('click', (event) => {
+          event.preventDefault();
+          openProductVolumePrompt(productId, copy, triggerCopy, { autoAdd: false });
+        });
+        mainVariantSelect.addEventListener('change', () => {
+          copy.value = mainVariantSelect.value;
+          syncVolumeTriggerLabel(copy, triggerCopy);
+        });
+      } else {
+        const copy = mainVariantSelect.cloneNode(true);
+        copy.id = 'variantSkuSticky';
+        sticky.append(copy);
+      }
     }
     const cart = purchaseActions.querySelector('[data-product-cart-control]');
     if (cart) {
@@ -982,13 +1143,59 @@ async function loadProductDetail() {
     secondaryActions.className = 'product-mobile-purchase-secondary';
     purchaseActions.querySelectorAll('[data-favorite], [data-compare]').forEach((button) => secondaryActions.append(button.cloneNode(true)));
     if (secondaryActions.childElementCount) sticky.append(secondaryActions);
-    detail.append(sticky);
-    window.productPurchaseObserver?.disconnect();
+    document.body.append(sticky);
+
+    // Strict 3-State Machine:
+    // State 1: Initial load / above or inside mainBuySection -> HIDDEN
+    // State 2: Scrolled completely past mainBuySection AND footer NOT visible -> VISIBLE
+    // State 3: Footer intersects viewport -> HIDDEN
+    let footerVisible = false;
+    const footerEl = document.querySelector('footer');
+    const syncStickyBar = () => {
+      if (!document.body.contains(purchaseActions)) {
+        sticky.classList.remove('is-visible');
+        return;
+      }
+      const navRect = document.querySelector('.nav')?.getBoundingClientRect();
+      const navIsStuck = Boolean(navRect && navRect.bottom > 0 && navRect.top >= -2 && navRect.top <= 4);
+      const headerOffset = (navIsStuck ? navRect.bottom : 0) + 8;
+      const buyRect = purchaseActions.getBoundingClientRect();
+      const passedMainBuy = buyRect.bottom <= headerOffset;
+      const footerRect = footerEl?.getBoundingClientRect();
+      const isFooterInView = footerVisible || Boolean(footerRect && footerRect.top < window.innerHeight && footerRect.bottom > 0);
+      const shouldShow = passedMainBuy && !isFooterInView;
+      sticky.classList.toggle('is-visible', shouldShow);
+      if (!shouldShow) {
+        sticky.querySelectorAll('.cv-volume-popover').forEach((el) => el.remove());
+        sticky.querySelectorAll('.cv-volume-anchor.is-open').forEach((el) => {
+          el.classList.remove('is-open');
+          el.querySelector('.cv-volume-trigger')?.setAttribute('aria-expanded', 'false');
+        });
+      }
+    };
+
     if ('IntersectionObserver' in window) {
-      window.productPurchaseObserver = new IntersectionObserver(([entry]) => sticky.classList.toggle('is-visible', !entry.isIntersecting), { threshold: 0.08 });
+      window.productPurchaseObserver = new IntersectionObserver(() => syncStickyBar(), { threshold: [0, 0.01, 1] });
       window.productPurchaseObserver.observe(purchaseActions);
-    } else sticky.classList.add('is-visible');
+      if (footerEl) {
+        window.productFooterObserver = new IntersectionObserver((entries) => {
+          footerVisible = entries.some((entry) => entry.isIntersecting);
+          syncStickyBar();
+        }, { threshold: 0.01 });
+        window.productFooterObserver.observe(footerEl);
+      }
+    }
+    window.addEventListener('scroll', syncStickyBar, { passive: true });
+    window.addEventListener('resize', syncStickyBar, { passive: true });
+    window.__chavillPurchaseScrollCleanup = () => {
+      window.removeEventListener('scroll', syncStickyBar);
+      window.removeEventListener('resize', syncStickyBar);
+      window.productFooterObserver?.disconnect();
+    };
+    // Always start hidden on initial paint until scrolled past mainBuySection
+    sticky.classList.remove('is-visible');
   }
+
   $('[data-stock-notice]')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
     const variantSku = $('[data-stock-notice-variant]')?.value || '';
@@ -1026,41 +1233,26 @@ async function loadProductDetail() {
       });
     });
   }
-  bindProductReviewForm(loadProductDetail);
-  const reviewList = detail?.querySelector('[data-review-list]');
-  const reviewMore = detail?.querySelector('[data-review-more]');
-  const reviewLess = detail?.querySelector('[data-review-less]');
-  const updateReviewButtons = () => {
-    if (!reviewList) return;
-    const count = Number(reviewList.dataset.visibleCount || 10);
-    reviewList.querySelectorAll('[data-review-extra]').forEach((review, index) => { review.hidden = index + 10 >= count; });
-    if (reviewLess) reviewLess.hidden = count <= 10;
-    if (reviewMore) reviewMore.hidden = count >= reviewList.querySelectorAll('.review-item').length;
-  };
-  reviewMore?.addEventListener('click', () => {
-    reviewList.dataset.visibleCount = String(Number(reviewList.dataset.visibleCount || 10) + 10);
-    updateReviewButtons();
-  });
-  reviewLess?.addEventListener('click', () => {
-    reviewList.dataset.visibleCount = '10';
-    updateReviewButtons();
-    detail.querySelector('#productReviews')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  });
+  bindReviewStars(detail || document);
   $('#discussionForm')?.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const submit = event.target.querySelector('button');
+    const submit = event.target.querySelector('button[type="submit"], button');
     setButtonBusy(submit, true, 'در حال ثبت…');
     try {
       const formData = new FormData(event.target);
+      const ratingValue = formData.get('rating');
+      const bodyPayload = {
+        message: formData.get('message'),
+        isQuestion: formData.get('isQuestion') === 'on'
+      };
+      if (ratingValue) bodyPayload.rating = Number(ratingValue);
       const result = await api('/products/' + data.product._id + '/discussions', {
         method: 'POST',
-        body: {
-          message: formData.get('message'),
-          isQuestion: formData.get('isQuestion') === 'on'
-        }
+        body: bodyPayload
       });
       toast(result.message);
       event.target.reset();
+      invalidateApiCache(['catalog']);
       if (result.entryId) history.replaceState(null, '', `${location.pathname}${location.search}#discussion-${result.entryId}`);
       await loadProductDetail();
     } catch (error) {
@@ -1164,6 +1356,7 @@ async function loadCart() {
     const isCurrent = claimRender('cart');
     const cart = await api('/cart?render=html');
     if (!isCurrent()) return;
+    if (typeof cart?.checkoutEnabled === 'boolean') window.chavillCheckoutEnabled = cart.checkoutEnabled;
     if (typeof cart?.html !== 'string') throw new Error('پاسخ سبد خرید کامل نیست');
     container.innerHTML = cart.html;
     bindCartTabs();
@@ -1295,6 +1488,7 @@ async function hydrateCheckoutForm() {
   const form = $('#checkoutForm');
   if (!form || form.dataset.hydrated) return;
   decorateCheckoutForm(form);
+  window.ChavilIranLocations?.mountAll(form);
   const data = await api('/checkout/prefill').catch(() => null);
   if (!data?.user) return;
   // Kept for the confirmation step, which tells the customer how long their
@@ -1309,45 +1503,112 @@ async function hydrateCheckoutForm() {
   }
   if (data.couponCode && form.elements.couponCode && !form.elements.couponCode.value) form.elements.couponCode.value = data.couponCode;
   for (const [name, value] of Object.entries(address)) {
+    if (name === 'province' || name === 'city') continue;
     const field = form.elements[name] || form.querySelector(`[name="${name}"]`);
     if (field && value && !field.value) field.value = value;
+  }
+  if (address.province || address.city) {
+    window.ChavilIranLocations?.setValues(form, { province: address.province || '', city: address.city || '' });
   }
   form.dataset.hydrated = 'true';
 }
 
-/**
- * Which checkout step the person is on.
- *
- * Read from what they have actually filled in rather than from where the page
- * happens to be scrolled, so the indicator answers "what is left" rather than
- * "what is on screen".
- */
-function updateCheckoutProgress(form) {
-  const progress = document.getElementById('checkoutProgress');
-  if (!progress || !form) return;
-  const value = (name) => String(new FormData(form).get(name) || '').trim();
-  const done = {
-    address: Boolean(value('receiverName') && value('mobile') && value('city') && value('line')),
-    shipping: Boolean(value('shippingMethod'))
-  };
-  // The first step that is not finished is the one they are on.
-  const current = !done.address ? 'address' : (!done.shipping ? 'shipping' : 'payment');
-  for (const step of progress.querySelectorAll('[data-progress-step]')) {
-    const key = step.dataset.progressStep;
-    step.classList.toggle('is-done', Boolean(done[key]));
-    step.classList.toggle('is-current', key === current);
-    if (key === current) step.setAttribute('aria-current', 'step');
-    else step.removeAttribute('aria-current');
+var checkoutState = {
+  stage: 'shipping',
+  cartItems: [],
+  boxSelections: {},
+  lastQuote: null,
+  refreshSummary: null
+};
+
+function checkoutLineKey(item) {
+  return `${String(item?.product?._id || item?.product || '')}:${String(item?.variantSku || '')}`;
+}
+
+function productAvailableBoxes(product) {
+  return (Array.isArray(product?.boxes) ? product.boxes : [])
+    .filter((entry) => entry && entry.imageUrl)
+    .slice()
+    .sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0));
+}
+
+function ensureDefaultBoxSelections(items = []) {
+  for (const item of items) {
+    const boxes = productAvailableBoxes(item.product);
+    if (!boxes.length) continue;
+    const key = checkoutLineKey(item);
+    const currentId = checkoutState.boxSelections[key];
+    const exists = currentId && boxes.some((b) => String(b.id || b._id || '') === String(currentId));
+    if (!exists) {
+      const def = boxes.find((b) => Boolean(b.isDefault)) || boxes[0];
+      checkoutState.boxSelections[key] = String(def.id || def._id || '');
+    }
   }
 }
 
-/**
- * How long delivery takes, when the chosen method actually says so.
- *
- * The estimate is a free-text field an admin fills in per shipping method, so
- * it is shown exactly as written and stays hidden when the method carries none.
- * Nothing here invents a number.
- */
+function buildBoxSelectionsPayload() {
+  return checkoutState.cartItems
+    .filter((item) => productAvailableBoxes(item.product).length > 0)
+    .map((item) => ({
+      productId: String(item.product?._id || item.product || ''),
+      variantSku: String(item.variantSku || ''),
+      boxId: String(checkoutState.boxSelections[checkoutLineKey(item)] || '')
+    }))
+    .filter((entry) => entry.boxId);
+}
+
+function setCheckoutStage(stage, options = {}) {
+  checkoutState.stage = stage;
+  const form = $('#checkoutForm');
+  const boxStep = $('#checkoutBoxStep');
+  const confirmBox = $('#checkoutConfirm');
+  const primaryCta = $('[data-checkout-primary-cta]');
+
+  if (form) form.hidden = stage !== 'shipping';
+  if (boxStep) boxStep.hidden = stage !== 'boxes';
+  if (confirmBox) confirmBox.hidden = stage !== 'payment';
+
+  if (primaryCta) {
+    primaryCta.hidden = false;
+    setButtonBusy(primaryCta, false);
+    primaryCta.dataset.stage = stage;
+    if (stage === 'shipping') {
+      primaryCta.setAttribute('type', 'submit');
+      primaryCta.setAttribute('form', 'checkoutForm');
+      primaryCta.textContent = 'انتخاب باکس';
+    } else if (stage === 'boxes') {
+      primaryCta.setAttribute('type', 'button');
+      primaryCta.removeAttribute('form');
+      primaryCta.textContent = 'ادامه به پرداخت';
+    } else if (stage === 'payment') {
+      primaryCta.setAttribute('type', 'button');
+      primaryCta.removeAttribute('form');
+      primaryCta.textContent = 'تأیید نهایی و پرداخت';
+    }
+  }
+
+  const progress = document.getElementById('checkoutProgress');
+  const order = ['shipping', 'boxes', 'payment'];
+  const currentIndex = order.indexOf(stage);
+  progress?.querySelectorAll('[data-progress-step]').forEach((step) => {
+    const key = step.dataset.progressStep;
+    const idx = order.indexOf(key);
+    step.classList.toggle('is-done', idx < currentIndex);
+    step.classList.toggle('is-current', idx === currentIndex);
+    if (idx === currentIndex) step.setAttribute('aria-current', 'step');
+    else step.removeAttribute('aria-current');
+  });
+
+  if (options && options.scroll) {
+    const topAnchor = progress || $('.checkout-page-shell') || $('#app-root');
+    topAnchor?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+function updateCheckoutProgress() {
+  setCheckoutStage(checkoutState.stage || 'shipping');
+}
+
 function updateDeliveryEstimate(form) {
   const line = document.querySelector('[data-delivery-estimate]');
   if (!line || !form) return;
@@ -1364,53 +1625,80 @@ function updateDeliveryEstimate(form) {
   line.textContent = title ? `زمان تقریبی تحویل با ${title}: ${estimate}` : `زمان تقریبی تحویل: ${estimate}`;
 }
 
+async function loadCheckoutCartState() {
+  const cart = await api('/cart').catch(() => null);
+  checkoutState.cartItems = (cart?.items || []).filter((item) => item.product);
+  ensureDefaultBoxSelections(checkoutState.cartItems);
+  return cart;
+}
+
+function bindCheckoutPrimaryCta() {
+  const primaryCta = $('[data-checkout-primary-cta]');
+  if (!primaryCta || primaryCta.dataset.stageBound) return;
+  primaryCta.dataset.stageBound = 'true';
+  primaryCta.addEventListener('click', async () => {
+    const form = $('#checkoutForm');
+    if (!form) return;
+    if (checkoutState.stage === 'boxes') {
+      ensureDefaultBoxSelections(checkoutState.cartItems);
+      const missingBox = checkoutState.cartItems.some((item) => {
+        const boxes = productAvailableBoxes(item.product);
+        if (!boxes.length) return false;
+        return !checkoutState.boxSelections[checkoutLineKey(item)];
+      });
+      if (missingBox) {
+        toast('لطفاً برای همه محصولات دارای باکس، یک باکس انتخاب کنید');
+        return;
+      }
+      setButtonBusy(primaryCta, true, 'در حال آماده‌سازی پرداخت…');
+      try {
+        await showCheckoutConfirmation(form);
+      } finally {
+        if (checkoutState.stage === 'boxes') setButtonBusy(primaryCta, false);
+      }
+      return;
+    }
+    if (checkoutState.stage === 'payment') {
+      const values = Object.fromEntries(new FormData(form));
+      await submitCheckout(values, primaryCta);
+    }
+  });
+}
+
 async function checkout(refreshOnly = false) {
   const shippingSelect = $('[name="shippingMethod"]');
   if (shippingSelect && !shippingSelect.dataset.loaded) {
     const methods = await api('/shipping-methods').catch(() => []);
-    // The estimate travels on the option so the assurance line beside the pay
-    // button can quote the chosen method's own wording, never an invented one.
-    // The estimate and the plain title both travel on the option, so the
-    // assurance line beside the pay button can quote the chosen method's own
-    // wording without having to pick the label apart from its price.
-    shippingSelect.innerHTML += methods.map((method) => `<option value="${method._id}" data-estimated-days="${escapeHtml(String(method.estimatedDays || ''))}" data-method-title="${escapeHtml(String(method.title || ''))}">${method.title} - ${fmt(method.cost)}</option>`).join('');
+    shippingSelect.innerHTML += methods.map((method) => `<option value="${escapeHtml(String(method._id || ''))}" data-estimated-days="${escapeHtml(String(method.estimatedDays || ''))}" data-method-title="${escapeHtml(String(method.title || ''))}">${escapeHtml(String(method.title || ''))} - ${fmt(method.cost)}</option>`).join('');
     shippingSelect.dataset.loaded = 'true';
-    // On a touch layout the first method is selected for the customer, which is
-    // how this has always behaved. On desktop nothing is chosen for them: the
-    // server used to quietly substitute a method, so an order could be placed
-    // and charged for a delivery service nobody picked.
     if (isMobileLayout() && !shippingSelect.value) {
       const firstMethod = [...shippingSelect.options].find((option) => option.value);
       if (firstMethod) shippingSelect.value = firstMethod.value;
     }
   }
+  window.ChavilIranLocations?.mountAll($('#checkoutForm'));
   await hydrateCheckoutForm();
+  await loadCheckoutCartState();
   bindShippingRequirement(shippingSelect);
   bindCheckoutSummary();
+  bindCheckoutPrimaryCta();
+  setCheckoutStage(refreshOnly ? checkoutState.stage : 'shipping');
   if (refreshOnly) return;
-  $('#checkoutForm')?.addEventListener('submit', async (event) => {
+
+  const form = $('#checkoutForm');
+  if (!form || form.dataset.submitBound) return;
+  form.dataset.submitBound = 'true';
+  form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    // Nothing gets as far as the confirmation with the delivery details half
-    // filled in. The server refuses such an order anyway; stopping here means
-    // the person is told which box is empty while they are still looking at it,
-    // rather than after a round trip from a summary screen.
     if (!validateCheckoutShipping(event.target)) return;
-    showCheckoutConfirmation(event.target);
+    await showCheckoutBoxStep(event.target);
   });
 }
 
-/**
- * Hold the checkout button until a delivery method is chosen, and say why.
- *
- * Desktop only: the touch layout picks one on the customer's behalf, so there is
- * nothing to wait for there.
- */
 function bindShippingRequirement(shippingSelect) {
   const form = $('#checkoutForm');
   if (!form || !shippingSelect || form.dataset.shippingGate) return;
   form.dataset.shippingGate = 'true';
-  const submit = form.querySelector('button[type="submit"], button:not([type])');
-  if (!submit) return;
 
   let hint = $('#shippingRequiredHint');
   if (!hint) {
@@ -1420,10 +1708,8 @@ function bindShippingRequirement(shippingSelect) {
   shippingSelect.setAttribute('aria-describedby', 'shippingRequiredHint');
 
   const sync = () => {
-    // The touch layout has a method selected already; leave its button alone.
     const required = !isMobileLayout();
     const chosen = Boolean(shippingSelect.value);
-    submit.disabled = required && !chosen;
     hint.hidden = !(required && !chosen);
     shippingSelect.setAttribute('aria-invalid', required && !chosen ? 'true' : 'false');
   };
@@ -1432,14 +1718,6 @@ function bindShippingRequirement(shippingSelect) {
   sync();
 }
 
-/**
- * Keep the order summary showing what the customer is actually about to pay.
- *
- * It is priced by the server from the code and the shipping method currently
- * chosen on this form, so the number beside the confirm button and the number
- * charged at the gateway come from the same calculation. Requests are
- * coalesced: changing a select twice quickly asks once.
- */
 function bindCheckoutSummary() {
   const form = $('#checkoutForm');
   const target = $('[data-checkout-summary]');
@@ -1448,70 +1726,90 @@ function bindCheckoutSummary() {
 
   let timer = null;
   let inFlight = false;
+  let pendingRefresh = false;
   const refresh = async () => {
-    if (inFlight) return;
+    if (inFlight) {
+      pendingRefresh = true;
+      return;
+    }
     inFlight = true;
+    pendingRefresh = false;
     const values = Object.fromEntries(new FormData(form));
     const isCurrent = claimRender('checkout-summary');
     try {
       const quote = await api('/checkout/quote', {
         method: 'POST',
-        body: { discountCode: values.couponCode || '', shippingMethod: values.shippingMethod || '' }
+        body: {
+          discountCode: values.couponCode || '',
+          shippingMethod: values.shippingMethod || '',
+          boxSelections: buildBoxSelectionsPayload()
+        }
       });
       if (!isCurrent()) return;
+      checkoutState.lastQuote = quote;
       target.innerHTML = `<dl class="checkout-summary-lines">
         <div><dt>جمع کالاها</dt><dd>${fmtHtml(quote.subtotal)}</dd></div>
         ${Number(quote.discountTotal) > 0 ? `<div><dt>تخفیف</dt><dd class="discount-amount">${fmtHtml(quote.discountTotal)}</dd></div>` : ''}
+        ${Number(quote.boxTotal) > 0 ? `<div><dt>هزینه باکس</dt><dd>${fmtHtml(quote.boxTotal)}</dd></div>` : ''}
         <div><dt>هزینه ارسال${quote.shippingMethodTitle ? ` (${escapeHtml(quote.shippingMethodTitle)})` : ''}</dt><dd>${quote.shippingChosen ? fmtHtml(quote.shippingCost) : '<span class="muted">پس از انتخاب روش ارسال</span>'}</dd></div>
       </dl>
       <div class="checkout-summary-total"><span>قابل پرداخت</span><b>${fmtHtml(quote.finalAmount)}</b></div>
       ${quote.couponMessage ? `<p class="checkout-summary-note">${escapeHtml(quote.couponMessage)}</p>` : ''}`;
     } catch (error) {
       if (!isCurrent()) return;
-      target.innerHTML = `<p class="checkout-summary-error" role="alert">${escapeHtml(error.message || 'محاسبه مبلغ سفارش ممکن نشد')}</p>`;
+      target.innerHTML = `<p class="checkout-summary-error" role="alert">${escapeHtml(friendlyCheckoutError(error))}</p>`;
     } finally {
       inFlight = false;
+      if (pendingRefresh) {
+        pendingRefresh = false;
+        refresh();
+      }
     }
   };
 
-  const schedule = () => { clearTimeout(timer); timer = setTimeout(refresh, 350); };
+  checkoutState.refreshSummary = refresh;
+  const schedule = () => { clearTimeout(timer); timer = setTimeout(refresh, 250); };
   form.addEventListener('change', (event) => {
     if (['shippingMethod', 'couponCode'].includes(event.target.name)) schedule();
-    updateCheckoutProgress(form);
+    if (event.target.hasAttribute('aria-invalid') || event.target.closest('.has-field-error')) {
+      setFieldError(event.target, '');
+    }
     updateDeliveryEstimate(form);
   });
-  form.addEventListener('input', () => updateCheckoutProgress(form));
-  updateCheckoutProgress(form);
-  updateDeliveryEstimate(form);
   form.addEventListener('input', (event) => {
     if (event.target.name === 'couponCode') schedule();
+    if (event.target.hasAttribute('aria-invalid')) setFieldError(event.target, '');
   });
+  updateDeliveryEstimate(form);
   refresh();
 }
 
-/**
- * The delivery details the order cannot be placed without.
- *
- * The same four fields, in the same order, that POST /orders enforces -- see
- * requiredAddressFields in src/routes/api.js. This copy is a convenience for
- * the person filling the form in; the server's copy is the one that decides.
- */
 const REQUIRED_SHIPPING_FIELDS = [
   ['receiverName', 'نام و نام خانوادگی گیرنده را وارد کنید'],
   ['mobile', 'شماره موبایل گیرنده را وارد کنید'],
-  ['city', 'شهر مقصد را وارد کنید'],
-  ['line', 'نشانی کامل را وارد کنید']
+  ['province', 'استان مقصد را انتخاب کنید'],
+  ['city', 'شهر مقصد را انتخاب کنید'],
+  ['line', 'نشانی کامل را وارد کنید'],
+  ['shippingMethod', 'روش ارسال را انتخاب کنید']
 ];
 
-/** Put a message under one field, or clear it. */
+function focusCheckoutField(input) {
+  if (!input) return;
+  const target = (input.type === 'hidden' && input.closest('.cv-loc-anchor')?.querySelector('.cv-loc-trigger')) || input;
+  target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  if (typeof target.focus === 'function') target.focus({ preventScroll: true });
+}
+
 function setFieldError(input, message) {
   if (!input) return;
-  const holder = input.closest('label') || input.parentElement;
+  const holder = input.closest('.checkout-field, label, .settings-location-field') || input.parentElement;
   if (!holder) return;
+  const trigger = holder.querySelector('.cv-loc-trigger');
   let note = holder.querySelector('[data-field-error]');
   if (!message) {
     note?.remove();
     input.removeAttribute('aria-invalid');
+    trigger?.removeAttribute('aria-invalid');
     holder.classList.remove('has-field-error');
     return;
   }
@@ -1524,72 +1822,281 @@ function setFieldError(input, message) {
   }
   note.textContent = message;
   input.setAttribute('aria-invalid', 'true');
+  trigger?.setAttribute('aria-invalid', 'true');
   holder.classList.add('has-field-error');
 }
 
-/**
- * Check the delivery details and say, beside each box, what is missing.
- * Returns true when the form may go on to the confirmation step.
- */
 function validateCheckoutShipping(form) {
   if (!form) return true;
   let firstBad = null;
   for (const [name, message] of REQUIRED_SHIPPING_FIELDS) {
-    const input = form.elements[name];
+    const input = form.elements[name] || form.querySelector(`[name="${name}"]`);
     if (!input) continue;
     const value = String(input.value || '').trim();
     let problem = value ? '' : message;
-    // The gateway and the courier both need a real mobile number, so the shape
-    // is checked here as well as on the server.
     if (!problem && name === 'mobile' && !/^09\d{9}$/.test(latinDigits(value))) {
       problem = 'شماره موبایل گیرنده باید ۱۱ رقم و به شکل ۰۹۱۲۳۴۵۶۷۸۹ باشد';
     }
     setFieldError(input, problem);
     if (problem && !firstBad) firstBad = input;
   }
+  if (!firstBad && window.ChavilIranLocations) {
+    const provinceInput = form.elements.province || form.querySelector('[name="province"]');
+    const cityInput = form.elements.city || form.querySelector('[name="city"]');
+    const locCheck = window.ChavilIranLocations.validateProvinceCity(provinceInput?.value || '', cityInput?.value || '', { required: true });
+    if (!locCheck.valid) {
+      const badInput = locCheck.field === 'province' ? provinceInput : cityInput;
+      setFieldError(badInput, locCheck.error);
+      firstBad = badInput;
+    }
+  }
   if (firstBad) {
-    firstBad.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    firstBad.focus({ preventScroll: true });
+    toast('پر کردن فیلدهای الزامی اجباری است');
+    focusCheckoutField(firstBad);
     return false;
   }
   return true;
 }
 
+function openBoxLightbox(item, onSelect) {
+  const boxes = productAvailableBoxes(item.product);
+  if (!boxes.length) return;
+  const lineKey = checkoutLineKey(item);
+  const currentId = String(checkoutState.boxSelections[lineKey] || '');
+  let index = Math.max(0, boxes.findIndex((b) => String(b.id || b._id || '') === currentId));
+
+  document.querySelector('[data-box-lightbox]')?.remove();
+  const prevOverflow = document.body.style.overflow;
+  document.body.style.overflow = 'hidden';
+
+  const modal = document.createElement('div');
+  modal.className = 'cv-box-lightbox';
+  modal.setAttribute('data-box-lightbox', '');
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-label', 'انتخاب باکس بسته‌بندی');
+  modal.innerHTML = `<div class="cv-box-lightbox-card">
+    <button type="button" class="cv-box-lightbox-close" data-box-close aria-label="بستن">×</button>
+    <div class="cv-box-lightbox-media">
+      ${boxes.length > 1 ? `<button type="button" class="cv-box-nav cv-box-nav--next" data-box-prev aria-label="باکس قبلی"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"></path></svg></button>` : ''}
+      <img src="" alt="" data-box-img data-image-fallback="/img-placeholder.svg">
+      ${boxes.length > 1 ? `<button type="button" class="cv-box-nav cv-box-nav--prev" data-box-next aria-label="باکس بعدی"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"></path></svg></button>` : ''}
+    </div>
+    <div class="cv-box-lightbox-info">
+      <div class="cv-box-lightbox-meta">
+        <span class="cv-box-counter" data-box-counter></span>
+        ${boxes.length > 1 ? `<div class="cv-box-dots" data-box-dots>${boxes.map((_, i) => `<button type="button" data-box-dot="${i}" aria-label="باکس ${(i + 1).toLocaleString('fa-IR')}"></button>`).join('')}</div>` : ''}
+      </div>
+      <div class="cv-box-lightbox-title-row">
+        <h3 data-box-title></h3>
+        <span class="cv-box-price-pill" data-box-price hidden></span>
+      </div>
+      <button type="button" class="btn cv-box-select-btn" data-box-confirm>انتخاب این باکس</button>
+    </div>
+  </div>`;
+
+  document.body.appendChild(modal);
+  requestAnimationFrame(() => modal.classList.add('is-open'));
+
+  const imgEl = modal.querySelector('[data-box-img]');
+  const titleEl = modal.querySelector('[data-box-title]');
+  const priceEl = modal.querySelector('[data-box-price]');
+  const counterEl = modal.querySelector('[data-box-counter]');
+  const dots = [...modal.querySelectorAll('[data-box-dot]')];
+
+  let slideTimer = null;
+  const renderSlide = (animate = false) => {
+    const box = boxes[index];
+    if (!box) return;
+    const applyContent = () => {
+      imgEl.src = box.imageUrl;
+      imgEl.alt = box.name || 'باکس بسته‌بندی';
+      titleEl.textContent = box.name || `باکس شماره ${(index + 1).toLocaleString('fa-IR')}`;
+      const hasPrice = Boolean(box.chargePrice && Number(box.price) > 0);
+      priceEl.hidden = !hasPrice;
+      if (hasPrice) priceEl.textContent = fmt(Number(box.price));
+      counterEl.textContent = `${(index + 1).toLocaleString('fa-IR')} از ${boxes.length.toLocaleString('fa-IR')}`;
+      dots.forEach((dot, i) => dot.classList.toggle('is-active', i === index));
+    };
+    if (!animate) {
+      applyContent();
+      return;
+    }
+    clearTimeout(slideTimer);
+    imgEl.classList.add('is-switching');
+    slideTimer = setTimeout(() => {
+      applyContent();
+      requestAnimationFrame(() => imgEl.classList.remove('is-switching'));
+    }, 110);
+  };
+
+  const close = () => {
+    document.removeEventListener('keydown', onKey);
+    document.body.style.overflow = prevOverflow;
+    modal.classList.remove('is-open');
+    setTimeout(() => modal.remove(), 220);
+  };
+
+  const step = (delta) => {
+    index = (index + delta + boxes.length) % boxes.length;
+    renderSlide(true);
+  };
+
+  const onKey = (evt) => {
+    if (evt.key === 'Escape') close();
+    else if (evt.key === 'ArrowLeft') step(1);
+    else if (evt.key === 'ArrowRight') step(-1);
+  };
+
+  let touchStartX = null;
+  const media = modal.querySelector('.cv-box-lightbox-media');
+  media?.addEventListener('touchstart', (e) => { touchStartX = e.touches?.[0]?.clientX ?? null; }, { passive: true });
+  media?.addEventListener('touchend', (e) => {
+    if (touchStartX === null || boxes.length < 2) return;
+    const endX = e.changedTouches?.[0]?.clientX ?? touchStartX;
+    const diff = endX - touchStartX;
+    touchStartX = null;
+    if (Math.abs(diff) > 36) step(diff > 0 ? -1 : 1);
+  }, { passive: true });
+
+  modal.addEventListener('click', (evt) => {
+    if (evt.target === modal || evt.target.closest('[data-box-close]')) return close();
+    if (evt.target.closest('[data-box-prev]')) return step(-1);
+    if (evt.target.closest('[data-box-next]')) return step(1);
+    const dot = evt.target.closest('[data-box-dot]');
+    if (dot) {
+      index = Number(dot.dataset.boxDot || 0);
+      renderSlide(true);
+      return;
+    }
+    if (evt.target.closest('[data-box-confirm]')) {
+      const chosen = boxes[index];
+      if (chosen) {
+        checkoutState.boxSelections[lineKey] = String(chosen.id || chosen._id || '');
+        onSelect?.(chosen);
+      }
+      close();
+    }
+  });
+  document.addEventListener('keydown', onKey);
+  renderSlide();
+}
+
+async function showCheckoutBoxStep(formElement) {
+  await loadCheckoutCartState();
+  const items = checkoutState.cartItems;
+  if (!items.length) {
+    toast('سبد خرید شما خالی است');
+    return;
+  }
+  const boxStep = $('#checkoutBoxStep');
+  if (!boxStep) return;
+
+  const anyProductHasBoxes = items.some((item) => productAvailableBoxes(item.product).length > 0);
+  const renderStep = () => {
+    const cardsHtml = items.map((item, idx) => {
+      const product = item.product || {};
+      const variant = (product.variants || []).find((entry) => entry.sku === item.variantSku);
+      const volume = variant?.capacity || variant?.title || 'استاندارد';
+      const qty = Math.max(1, Number(item.quantity || 1));
+      const thumb = variant?.image || product.thumbnail || '/img-placeholder.svg';
+      const boxes = productAvailableBoxes(product);
+      const lineKey = checkoutLineKey(item);
+      const selectedBox = boxes.find((b) => String(b.id || b._id || '') === String(checkoutState.boxSelections[lineKey] || '')) || boxes[0] || null;
+      const showPrice = selectedBox && selectedBox.chargePrice && Number(selectedBox.price) > 0;
+      return `<article class="checkout-box-card" data-box-item-index="${idx}">
+        <div class="checkout-box-product">
+          <img src="${escapeHtml(thumb)}" alt="${escapeHtml(product.title || 'محصول')}" loading="lazy" data-image-fallback="/img-placeholder.svg">
+          <div>
+            <h3>${escapeHtml(product.title || 'محصول')}</h3>
+            <p class="muted">${escapeHtml(volume)} · ${qty.toLocaleString('fa-IR')} عدد</p>
+          </div>
+        </div>
+        ${selectedBox ? `<div class="checkout-box-choice">
+          <button type="button" class="checkout-box-preview" data-open-box-lightbox="${idx}" aria-label="بزرگ‌نمایی و تغییر باکس">
+            <img src="${escapeHtml(selectedBox.imageUrl)}" alt="${escapeHtml(selectedBox.name || 'باکس')}" data-image-fallback="/img-placeholder.svg">
+            <span class="checkout-box-zoom" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg></span>
+          </button>
+          <div class="checkout-box-choice-copy">
+            <b>${escapeHtml(selectedBox.name || 'باکس اختصاصی چویل')}</b>
+            ${showPrice ? `<span class="cv-box-price-pill">${fmtHtml(selectedBox.price)}</span>` : ''}
+            <button type="button" class="btn ghost checkout-box-change-btn" data-open-box-lightbox="${idx}">تغییر باکس</button>
+          </div>
+        </div>` : `<div class="checkout-box-standard">بسته‌بندی استاندارد چویل</div>`}
+      </article>`;
+    }).join('');
+
+    boxStep.innerHTML = `<header class="checkout-step-head">
+        <span class="checkout-step-number" aria-hidden="true">۲</span>
+        <div>
+          <span class="checkout-step-eyebrow">بسته‌بندی</span>
+          <h2>انتخاب باکس</h2>
+          <p>${anyProductHasBoxes ? 'برای هر محصول باکس دلخواه خود را بررسی و انتخاب کنید.' : 'بسته‌بندی استاندارد برای سفارش شما در نظر گرفته شده است.'}</p>
+        </div>
+      </header>
+      <div class="checkout-box-list">${cardsHtml}</div>
+      <div class="row checkout-step-actions">
+        <button class="btn ghost" type="button" data-box-back>بازگشت به اطلاعات ارسال</button>
+      </div>`;
+
+    boxStep.querySelectorAll('[data-open-box-lightbox]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = items[Number(btn.dataset.openBoxLightbox)];
+        if (!item) return;
+        openBoxLightbox(item, () => {
+          renderStep();
+          checkoutState.refreshSummary?.();
+        });
+      });
+    });
+    boxStep.querySelector('[data-box-back]')?.addEventListener('click', () => {
+      setCheckoutStage('shipping', { scroll: true });
+    });
+  };
+
+  renderStep();
+  setCheckoutStage('boxes', { scroll: true });
+  checkoutState.refreshSummary?.();
+}
+
 async function showCheckoutConfirmation(formElement) {
   const form = Object.fromEntries(new FormData(formElement));
-  const cart = await api('/cart').catch(() => null);
-  const items = (cart?.items || []).filter((item) => item.product);
-  // Price the order the customer is actually about to place: the code they typed
-  // here and the delivery method they picked here. The cart's own summary knows
-  // about neither, so the confirmation used to show a total that the checkout
-  // then changed.
+  const items = checkoutState.cartItems.length ? checkoutState.cartItems : ((await api('/cart').catch(() => null))?.items || []).filter((item) => item.product);
   const summary = await api('/checkout/quote', {
     method: 'POST',
-    body: { discountCode: form.couponCode || '', shippingMethod: form.shippingMethod || '' }
-  }).catch(() => cart?.summary || null);
-  const paymentLabel = { zarinpal: 'پرداخت مستقیم زرین‌پال', wallet: 'پرداخت با کیف پول', mixed: 'پرداخت ترکیبی' }[form.paymentMethod] || form.paymentMethod;
-  const checkoutLines = items.map((item) => {
-    const variant = (item.product?.variants || []).find((entry) => entry.sku === item.variantSku);
-    const volume = variant?.capacity || variant?.title || 'حجم استاندارد';
-    const price = variant ? Number(variant.discountPrice > 0 && variant.discountPrice < variant.price ? variant.discountPrice : variant.price || item.product.price || 0) : productPrice(item.product);
-    // This line is written with textContent below, so it must be plain text.
-    return `${volume} · ${fmt(price)}`;
+    body: {
+      discountCode: form.couponCode || '',
+      shippingMethod: form.shippingMethod || '',
+      boxSelections: buildBoxSelectionsPayload()
+    }
+  }).catch((error) => {
+    toast(friendlyCheckoutError(error));
+    return null;
   });
-  let box = $('#checkoutConfirm');
-  if (!box) {
-    formElement.insertAdjacentHTML('afterend', '<section id="checkoutConfirm" class="card list checkout-confirm" hidden></section>');
-    box = $('#checkoutConfirm');
-  }
-  box.innerHTML = `<header class="checkout-confirm-head"><span class="panel-eyebrow">آخرین مرحله</span><h2>تأیید نهایی سفارش</h2><p class="muted">پیش از پرداخت، این اطلاعات را یک بار مرور کنید.</p></header>
+  if (!summary) return;
+  const paymentLabel = { zarinpal: 'پرداخت مستقیم زرین‌پال', wallet: 'پرداخت با کیف پول', mixed: 'پرداخت ترکیبی' }[form.paymentMethod] || form.paymentMethod;
+  const summaryItemMap = new Map((summary.items || []).map((entry) => [`${entry.product}:${entry.variantSku || ''}`, entry]));
+  const box = $('#checkoutConfirm');
+  if (!box) return;
+
+  box.innerHTML = `<header class="checkout-confirm-head"><span class="panel-eyebrow">مرحله پایانی</span><h2>پرداخت و تأیید نهایی</h2><p class="muted">پیش از پرداخت، این اطلاعات را یک بار مرور کنید.</p></header>
 
     <section class="checkout-confirm-block">
       <h3>کالاهای سفارش</h3>
-      <div class="checkout-summary-list">${items.map((item) => `<article class="checkout-confirm-item">
-        <img src="${escapeHtml(item.product?.thumbnail || '/img-placeholder.svg')}" alt="${escapeHtml(item.product?.title || 'محصول')}" loading="lazy" decoding="async" data-image-fallback="/img-placeholder.svg">
-        <div><b>${escapeHtml(item.product?.title || 'محصول')}</b><span></span></div>
-        <strong>${fmtHtml(productPrice(item.product) * Number(item.quantity || 1))}</strong>
-        <em>${Number(item.quantity || 1).toLocaleString('fa-IR')} عدد</em>
-      </article>`).join('')}</div>
+      <div class="checkout-summary-list">${items.map((item) => {
+        const variant = (item.product?.variants || []).find((entry) => entry.sku === item.variantSku);
+        const volume = variant?.capacity || variant?.title || 'حجم استاندارد';
+        const boxMeta = summaryItemMap.get(checkoutLineKey(item));
+        const fallbackPrice = variant ? Number(variant.discountPrice > 0 && variant.discountPrice < variant.price ? variant.discountPrice : variant.price || item.product.price || 0) : productPrice(item.product);
+        const price = Number.isFinite(Number(boxMeta?.price)) && Number(boxMeta?.price) > 0 ? Number(boxMeta.price) : fallbackPrice;
+        const boxChip = boxMeta?.boxName ? `<span class="checkout-confirm-box-note">${boxMeta.boxImageUrl ? `<img src="${escapeHtml(boxMeta.boxImageUrl)}" alt="${escapeHtml(boxMeta.boxName)}" data-image-fallback="/img-placeholder.svg">` : ''}<span>باکس: ${escapeHtml(boxMeta.boxName)}${Number(boxMeta.boxTotalPrice) > 0 ? ` · ${fmtHtml(boxMeta.boxTotalPrice)}` : ''}</span></span>` : '';
+        return `<article class="checkout-confirm-item">
+          <img src="${escapeHtml(variant?.image || item.product?.thumbnail || '/img-placeholder.svg')}" alt="${escapeHtml(item.product?.title || 'محصول')}" loading="lazy" decoding="async" data-image-fallback="/img-placeholder.svg">
+          <div><b>${escapeHtml(item.product?.title || 'محصول')}</b><span>${escapeHtml(volume)} · ${fmt(price)}</span>${boxChip}</div>
+          <strong>${fmtHtml(price * Number(item.quantity || 1))}</strong>
+          <em>${Number(item.quantity || 1).toLocaleString('fa-IR')} عدد</em>
+        </article>`;
+      }).join('')}</div>
     </section>
 
     <div class="checkout-confirm-columns">
@@ -1613,48 +2120,72 @@ async function showCheckoutConfirmation(formElement) {
       </section>
     </div>
 
-    ${summary ? `<section class="checkout-confirm-block checkout-confirm-totals">
+    <section class="checkout-confirm-block checkout-confirm-totals">
       <h3>صورتحساب</h3>
       <dl class="checkout-totals">
         <div><dt>جمع کالاها</dt><dd>${fmtHtml(summary.subtotal)}</dd></div>
         ${Number(summary.discountTotal) > 0 ? `<div><dt>تخفیف</dt><dd class="discount-amount">${fmtHtml(summary.discountTotal)}</dd></div>` : ''}
+        ${Number(summary.boxTotal) > 0 ? `<div><dt>هزینه باکس</dt><dd>${fmtHtml(summary.boxTotal)}</dd></div>` : ''}
         <div><dt>هزینه ارسال${summary.shippingMethodTitle ? ` (${escapeHtml(summary.shippingMethodTitle)})` : ''}</dt><dd>${summary.shippingChosen ? fmtHtml(summary.shippingCost) : 'انتخاب نشده'}</dd></div>
       </dl>
       ${summary.couponMessage ? `<p class="checkout-confirm-note">${escapeHtml(summary.couponMessage)}</p>` : ''}
       <div class="checkout-confirm-payable"><span>مبلغ قابل پرداخت</span><b>${fmtHtml(summary.finalAmount)}</b></div>
-    </section>` : ''}
+    </section>
 
-    <p class="muted checkout-confirm-help">اگر اطلاعاتی نادرست است و امکان ویرایش آن را ندارید، با پشتیبانی در تماس باشید.</p>
     <label class="check-row checkout-terms-confirm"><input type="checkbox" data-terms-confirm><span><a href="/terms" target="_blank" rel="noopener noreferrer">شرایط و ضوابط</a> را خوانده‌ام و با آنها موافقت دارم</span></label>
     <div class="row checkout-confirm-actions">
-      <button class="btn ghost" type="button" data-checkout-edit>ویرایش اطلاعات</button>
-      <button class="btn" type="button" data-checkout-final>تأیید نهایی و پرداخت</button>
+      <button class="btn ghost" type="button" data-checkout-edit>بازگشت به انتخاب باکس</button>
     </div>`;
-  box.querySelectorAll('.checkout-confirm-item > div > span').forEach((element, index) => { element.textContent = checkoutLines[index] || ''; });
-  formElement.hidden = true;
-  box.hidden = false;
-  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  box.querySelector('[data-checkout-edit]')?.addEventListener('click', () => { box.hidden = true; formElement.hidden = false; formElement.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
-  box.querySelector('[data-checkout-final]')?.addEventListener('click', (event) => submitCheckout(form, event.currentTarget));
+
+  setCheckoutStage('payment', { scroll: true });
+  box.querySelector('[data-checkout-edit]')?.addEventListener('click', () => {
+    setCheckoutStage('boxes', { scroll: true });
+  });
 }
 
 async function submitCheckout(form, button) {
   if (!$('#checkoutConfirm [data-terms-confirm]')?.checked) {
-    toast('برای ادامه باید شرایط و ضوابط را بپذیرید');
+    toast('لطفاً ابتدا شرایط و قوانین را بپذیرید');
+    $('#checkoutConfirm [data-terms-confirm]')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     return;
   }
   try {
     setButtonBusy(button, true, 'در حال ثبت سفارش…');
     const idempotencyKey = sessionStorage.getItem('checkoutIdempotencyKey') || crypto.randomUUID?.() || String(Date.now());
     sessionStorage.setItem('checkoutIdempotencyKey', idempotencyKey);
-    const result = await api('/checkout', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: { paymentMethod: form.paymentMethod, discountCode: form.couponCode, shippingMethod: form.shippingMethod, customerNote: form.customerNote, address: form } });
+    const result = await api('/checkout', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: {
+        paymentMethod: form.paymentMethod,
+        discountCode: form.couponCode,
+        shippingMethod: form.shippingMethod,
+        customerNote: form.customerNote,
+        address: form,
+        boxSelections: buildBoxSelectionsPayload(),
+        termsAccepted: true
+      }
+    });
     sessionStorage.removeItem('checkoutIdempotencyKey');
     toast(result.message);
     if (result.redirectUrl) location.href = result.redirectUrl;
     else location.href = '/user-panel#orders';
   } catch (error) {
     if (error.status) sessionStorage.removeItem('checkoutIdempotencyKey');
-    toast(error.message);
+    const friendly = friendlyCheckoutError(error);
+    const field = error.payload?.field;
+    if (field === 'boxSelections') {
+      setCheckoutStage('boxes', { scroll: true });
+    } else if (field) {
+      const formEl = $('#checkoutForm');
+      const input = formEl?.elements?.[field] || formEl?.querySelector(`[name="${field}"]`);
+      if (input) {
+        setCheckoutStage('shipping', { scroll: true });
+        setFieldError(input, friendly);
+        focusCheckoutField(input);
+      }
+    }
+    toast(friendly);
     setButtonBusy(button, false);
   }
 }
@@ -2019,13 +2550,30 @@ function paymentStatusLabel(status) {
   return ({ pending: 'در انتظار', success: 'موفق', failed: 'ناموفق', cancelled: 'لغو شده' }[status] || status || '—');
 }
 
+function isClientOrderVisible(order, now = Date.now()) {
+  if (!order || typeof order !== 'object' || order.deletedAt) return false;
+  const status = String(order.status || '').toLowerCase();
+  const paymentStatus = String(order.paymentStatus || '').toLowerCase();
+  const isShort = status === 'canceled'
+    || status === 'delivered'
+    || ['failed', 'cancelled'].includes(paymentStatus)
+    || Boolean(order.abandonedAt)
+    || (status === 'pending' && paymentStatus !== 'success' && (!order.stockReservationExpiresAt || new Date(order.stockReservationExpiresAt).getTime() <= now));
+  const rawDate = isShort
+    ? (order.abandonedAt || order.canceledAt || order.deliveredAt || order.createdAt || order.updatedAt)
+    : (order.createdAt || order.updatedAt);
+  const refMs = rawDate ? new Date(rawDate).getTime() : NaN;
+  if (!Number.isFinite(refMs)) return true;
+  const limitMs = (isShort ? 7 : 30) * 24 * 60 * 60 * 1000;
+  return (now - refMs) < limitMs;
+}
+
 function renderUserPanel(data) {
   const managerNav = document.querySelector('[data-manager-nav]');
   if (managerNav) managerNav.innerHTML = data.managerUi?.navHtml || '';
-  const orders = data.orders || [];
+  const orders = (Array.isArray(data.orders) ? data.orders : []).filter((order) => isClientOrderVisible(order));
+  data.orders = orders;
   const transactions = data.transactions || [];
-  // The bounds come from the server; the client never invents its own, because a
-  // stale guess here is exactly how the form and the route stopped agreeing.
   const walletMin = Number(data.walletLimits?.min) > 0 ? Number(data.walletLimits.min) : null;
   const walletMax = Number(data.walletLimits?.max) > 0 ? Number(data.walletLimits.max) : null;
   const walletLimitHint = [
@@ -2036,10 +2584,8 @@ function renderUserPanel(data) {
   refreshNotificationIndicator(currentAuth.user, { announce: true, items: notifications });
   const hasUnreadNotifications = notifications.some((notification) => !notification.readAt);
   document.querySelector('.notify-link .unread-dot')?.toggleAttribute('hidden', !hasUnreadNotifications);
-  // The dots for every other section come from the server, which holds this
-  // account's per-section reading history.
   refreshPanelUnread();
-  const latestOrder = orders[0];
+  const latestOrder = orders.length > 0 ? orders[0] : null;
   const unreadCount = notifications.filter((notification) => !notification.readAt).length;
 
   // Support tickets and return requests were being fetched on every panel load
@@ -2104,13 +2650,13 @@ function renderUserPanel(data) {
     </section>
 
     <section id="orders" class="card panel-section">
-      <div class="panel-section-intro"><div><span class="panel-eyebrow">خریدهای شما</span><h2>سفارش‌ها</h2></div><a class="btn ghost" href="/products">خرید جدید</a></div>
-      <div class="scroll-box order-scroll">${orders.map((order) => `<article class="order-card pretty-order"><div class="order-card-copy"><small>${faDate(order.createdAt || order.updatedAt || Date.now())}</small><h3>${escapeHtml(order.orderNumber)}</h3><p><span class="order-status-chip ${orderStatusTone(order.status, order.paymentStatus)}">${escapeHtml(orderStatusLabel(order.status, order.statusLabel))}</span>${order.paymentStatus === 'pending' ? '<span class="order-status-chip is-awaiting-payment">در انتظار پرداخت</span>' : ''}</p><p><b>مبلغ:</b> ${fmtHtml(order.finalAmount)} · <b>کد پیگیری:</b> ${escapeHtml(order.trackingCode || '—')}</p></div><div class="row"><a class="btn" href="/tracking?id=${order._id}" target="_blank" rel="noopener">وضعیت سفارش</a>${order.status === 'shipped' ? `<button class="btn secondary" type="button" data-confirm-delivery="${order._id}">دریافت مرسوله</button>` : ''}${order.paymentStatus === 'pending' ? `<button class="btn secondary" type="button" data-order-resume-payment="${order._id}">پرداخت مجدد</button>` : ''}${order.status === 'canceled' && order.paymentStatus !== 'success' ? `<button class="btn secondary" type="button" data-reorder="${order._id}">خرید دوباره</button>` : ''}${order.paymentStatus === 'success' ? `<a class="btn ghost" href="/invoice?id=${order._id}">فاکتور رسمی</a><button class="btn ghost" type="button" data-reorder="${order._id}">خرید دوباره</button>${order.status === 'delivered' ? `<button class="btn secondary" type="button" data-order-review="${order._id}">ثبت نظر</button>` : ''}` : ''}</div></article>`).join('') || '<div class="empty-state panel-empty-state"><p class="muted">هنوز سفارشی ثبت نکرده‌اید.</p><a class="btn" href="/products">مشاهده محصولات</a></div>'}</div>
+      <div class="panel-section-intro"><div><span class="panel-eyebrow">خریدهای شما</span><h2>سفارش‌ها <small class="orders-count-badge">(${orders.length.toLocaleString('fa-IR')})</small></h2></div><a class="btn ghost" href="/products">خرید جدید</a></div>
+      <div class="scroll-box order-scroll">${orders.length ? orders.map((order) => `<article class="order-card pretty-order"><div class="order-card-copy"><small>${faDate(order.createdAt || order.updatedAt || Date.now())}</small><h3>${escapeHtml(order.orderNumber)}</h3><p><span class="order-status-chip ${orderStatusTone(order.status, order.paymentStatus)}">${escapeHtml(orderStatusLabel(order.status, order.statusLabel))}</span>${order.paymentStatus === 'pending' ? '<span class="order-status-chip is-awaiting-payment">در انتظار پرداخت</span>' : ''}</p><p><b>مبلغ:</b> ${fmtHtml(order.finalAmount)}${Number(order.boxTotal) > 0 ? ` · <b>هزینه باکس:</b> ${fmtHtml(order.boxTotal)}` : ''} · <b>کد پیگیری:</b> ${escapeHtml(order.trackingCode || '—')}</p>${Array.isArray(order.items) && order.items.length ? `<div class="user-order-items">${order.items.map((item) => `<div class="user-order-item-row"><span class="user-order-item-name">${escapeHtml(item.title || 'محصول')}${item.variantTitle ? ` (${escapeHtml(item.variantTitle)})` : ''} × ${Number(item.quantity || 1).toLocaleString('fa-IR')}</span>${item.boxName ? `<span class="order-item-box-chip">${item.boxImageUrl ? `<img src="${escapeHtml(item.boxImageUrl)}" alt="${escapeHtml(item.boxName)}" data-image-fallback="/img-placeholder.svg">` : ''}<span>باکس: ${escapeHtml(item.boxName)}${Number(item.boxTotalPrice) > 0 ? ` · ${fmtHtml(item.boxTotalPrice)}` : ''}</span></span>` : ''}</div>`).join('')}</div>` : ''}</div><div class="row"><a class="btn" href="/tracking?id=${order._id}" target="_blank" rel="noopener">وضعیت سفارش</a>${order.status === 'shipped' ? `<button class="btn secondary" type="button" data-confirm-delivery="${order._id}">دریافت مرسوله</button>` : ''}${order.paymentStatus === 'pending' ? `<button class="btn secondary" type="button" data-order-resume-payment="${order._id}">پرداخت مجدد</button>` : ''}${order.status === 'canceled' && order.paymentStatus !== 'success' ? `<button class="btn secondary" type="button" data-reorder="${order._id}">خرید دوباره</button>` : ''}${order.paymentStatus === 'success' ? `<a class="btn ghost" href="/invoice?id=${order._id}">فاکتور رسمی</a><button class="btn ghost" type="button" data-reorder="${order._id}">خرید دوباره</button>${order.status === 'delivered' ? `<button class="btn secondary" type="button" data-order-review="${order._id}">ثبت نظر</button>` : ''}` : ''}</div></article>`).join('') : '<div class="empty-state panel-empty-state"><p class="muted">هنوز سفارشی ثبت نکرده‌اید.</p><a class="btn" href="/products">مشاهده محصولات</a></div>'}</div>
     </section>
 
     <section id="wishlist" class="card panel-section">
       <div class="panel-section-intro"><div><span class="panel-eyebrow">برای بعد</span><h2>علاقه‌مندی‌ها</h2></div><a class="btn ghost" href="/products">دیدن محصولات</a></div>
-      <div class="scroll-box wishlist-list">${(data.wishlist || []).map((product) => `<a class="wishlist-row" href="/product?slug=${encodeURIComponent(product.slug)}"><span>${escapeHtml(product.title)}</span><b>مشاهده</b></a>`).join('') || '<div class="empty-state"><p class="muted">هنوز محصولی به علاقه‌مندی‌ها اضافه نشده است.</p></div>'}</div>
+      <div class="scroll-box wishlist-list">${(data.wishlist || []).map((product) => `<a class="wishlist-row" href="/product/${encodeURIComponent(product.slug)}"><span>${escapeHtml(product.title)}</span><b>مشاهده</b></a>`).join('') || '<div class="empty-state"><p class="muted">هنوز محصولی به علاقه‌مندی‌ها اضافه نشده است.</p></div>'}</div>
     </section>
 
 
@@ -2323,58 +2869,72 @@ function accountSettingsMarkup(profile = {}, deliveryBlocks = []) {
   const blockedContacts = Array.isArray(deliveryBlocks) && deliveryBlocks.length
     ? `<div class="account-delivery-warning" role="status"><b>ارسال به بعضی راه‌های تماس غیرفعال است</b><p>${deliveryBlocks.map((entry) => escapeHtml(entry.contact || '')).filter(Boolean).join('، ')}</p></div>`
     : '';
-  return `<section id="settings" class="card panel-section settings-panel">
-    <div class="panel-section-intro"><div><span class="panel-eyebrow">تنظیمات حساب</span><h2>اطلاعات و ترجیحات حساب</h2><p class="muted">اطلاعات تماس، نشانی پیش‌فرض و شیوه نمایش حساب را از این بخش مدیریت کنید.</p></div></div>
-    <form id="accountSettingsForm" class="settings-form list">
-      <section class="settings-block"><div class="settings-block-head"><div><h3>اطلاعات حساب</h3><p class="muted">نام نمایشی و راه‌های تماس اصلی شما</p></div></div>
-        <div class="settings-grid">
-          <label>نام و نام خانوادگی<input class="input" name="fullName" maxlength="120" autocomplete="name" value="${escapeHtml(profile.fullName || '')}" required></label>
-          <label>نام کاربری<input class="input" value="${escapeHtml(profile.username || '')}" disabled aria-describedby="accountUsernameHint"><small id="accountUsernameHint">برای تغییر نام کاربری به پشتیبانی پیام دهید</small></label>
-          <label>ایمیل<input class="input" name="email" type="email" dir="ltr" autocomplete="email" value="${escapeHtml(profile.email || '')}"></label>
-          <label>شماره موبایل<div class="account-mobile-control"><input class="input" name="mobile" inputmode="tel" dir="ltr" autocomplete="tel" value="${escapeHtml(profile.mobile || '')}" readonly><button class="btn ghost" type="button" data-change-account-mobile>تغییر و تأیید شماره</button></div></label>
-        </div>
-      </section>
-      <section class="settings-block"><div class="settings-block-head"><div><h3>نمایش و پرداخت</h3><p class="muted">رنگ حساب و روش پرداخت پیش‌فرض</p></div></div>
-        <div class="settings-grid">
-          <label>تم حساب<select class="input" name="appearanceTheme"><option value="forest" ${selected(preferences.appearanceTheme || 'forest', 'forest')}>سبز چویل</option><option value="ocean" ${selected(preferences.appearanceTheme, 'ocean')}>آبی</option><option value="plum" ${selected(preferences.appearanceTheme, 'plum')}>ارغوانی</option></select></label>
-          <label>روش پرداخت پیش‌فرض<select class="input" name="defaultPaymentMethod"><option value="zarinpal" ${selected(preferences.defaultPaymentMethod || 'zarinpal', 'zarinpal')}>پرداخت مستقیم</option><option value="wallet" ${selected(preferences.defaultPaymentMethod, 'wallet')}>کیف پول</option><option value="mixed" ${selected(preferences.defaultPaymentMethod, 'mixed')}>پرداخت ترکیبی</option></select></label>
-        </div>
-      </section>
-      <section class="settings-block"><div class="settings-block-head"><div><h3>اطلاعیه‌های فروشگاه</h3><p class="muted">راه‌های دریافت خبر سفارش‌ها و اطلاعیه‌های فروشگاه</p></div></div>
-        <label class="check-row"><input type="checkbox" name="newsletterEnabled" ${newsletter.enabled !== false ? 'checked' : ''}> دریافت اطلاعیه‌ها فعال باشد</label>
-        <div class="settings-grid">
-          <label>ایمیل اطلاعیه<input class="input" name="newsletterEmail" type="email" dir="ltr" value="${escapeHtml(newsletter.email || profile.email || '')}"></label>
-          <label>موبایل اطلاعیه<input class="input" name="newsletterMobile" inputmode="tel" dir="ltr" value="${escapeHtml(newsletter.mobile || profile.mobile || '')}">${contactVerificationHint('newsletterMobile', 'موبایل اطلاعیه', verification.newsletterMobile)}</label>
-        </div>${blockedContacts}
-        <div class="push-device-row" data-push-device>
-          <div><b>اعلان روی این دستگاه</b><p class="muted" data-push-status>در حال بررسی…</p></div>
-          <button class="btn ghost" type="button" data-push-toggle hidden></button>
-        </div>
-      </section>
-      <section class="settings-block"><div class="settings-block-head"><div><h3>نشانی پیش‌فرض خرید</h3><p class="muted">این اطلاعات هنگام تسویه حساب از قبل پر می‌شوند.</p></div></div>
-        <div class="settings-grid">
-          <label>نام گیرنده<input class="input" name="checkoutReceiverName" value="${escapeHtml(checkout.receiverName || profile.fullName || '')}" autocomplete="name"></label>
-          <label>موبایل گیرنده<input class="input" name="checkoutMobile" inputmode="tel" dir="ltr" value="${escapeHtml(checkout.mobile || profile.mobile || '')}" autocomplete="tel">${contactVerificationHint('checkoutMobile', 'موبایل گیرنده', verification.checkoutMobile)}</label>
-          <label>استان<input class="input" name="checkoutProvince" value="${escapeHtml(checkout.province || '')}" autocomplete="address-level1"></label>
-          <label>شهر<input class="input" name="checkoutCity" value="${escapeHtml(checkout.city || '')}" autocomplete="address-level2"></label>
-          <label>کد پستی<input class="input" name="checkoutPostalCode" inputmode="numeric" dir="ltr" value="${escapeHtml(checkout.postalCode || '')}" autocomplete="postal-code"></label>
-        </div>
-        <label>نشانی کامل<textarea class="input" name="checkoutLine" rows="3" maxlength="500" autocomplete="street-address">${escapeHtml(checkout.line || '')}</textarea></label>
-      </section>
-      <div class="settings-save-row"><button class="btn" type="submit">ذخیره تنظیمات حساب</button></div>
+  const icon = (path) => `<span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false">${path}</svg></span>`;
+  return `<section id="settings" class="card panel-section settings-panel settings-overhaul">
+    <div class="panel-section-intro settings-compact-head">
+      <div><span class="panel-eyebrow">تنظیمات حساب</span><h2>اطلاعات و ترجیحات کاربری</h2><p class="muted">پروفایل، اعلان‌ها، نشانی ارسال و امنیت رمز عبور در یک نمای فشرده و منظم.</p></div>
+    </div>
+    <form id="accountSettingsForm" class="settings-form settings-compact-form">
+      <div class="settings-bento-grid">
+        <section class="settings-block settings-compact-card">
+          <div class="settings-block-head">${icon('<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0"/>')}<div><h3>اطلاعات حساب</h3><p class="muted">هویت و راه‌های ارتباطی اصلی</p></div></div>
+          <div class="settings-grid settings-grid--compact">
+            <label>نام و نام خانوادگی<input class="input" name="fullName" maxlength="120" autocomplete="name" value="${escapeHtml(profile.fullName || '')}" required></label>
+            <label>نام کاربری<input class="input" value="${escapeHtml(profile.username || '')}" disabled aria-describedby="accountUsernameHint"><small id="accountUsernameHint">تغییر نام کاربری از طریق پشتیبانی</small></label>
+            <label>ایمیل<input class="input" name="email" type="email" dir="ltr" autocomplete="email" value="${escapeHtml(profile.email || '')}"></label>
+            <label>شماره موبایل<div class="account-mobile-control"><input class="input" name="mobile" inputmode="tel" dir="ltr" autocomplete="tel" value="${escapeHtml(profile.mobile || '')}" readonly><button class="btn ghost" type="button" data-change-account-mobile>تغییر شماره</button></div></label>
+          </div>
+        </section>
+
+        <section class="settings-block settings-compact-card">
+          <div class="settings-block-head">${icon('<path d="M12 3v3m0 12v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M3 12h3m12 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12"/><circle cx="12" cy="12" r="3.5"/>')}<div><h3>نمایش، پرداخت و اعلان‌ها</h3><p class="muted">ظاهر پنل، شیوه پرداخت و کانال‌های اطلاع‌رسانی</p></div></div>
+          <div class="settings-grid settings-grid--compact">
+            <label>تم حساب<select class="input" name="appearanceTheme"><option value="forest" ${selected(preferences.appearanceTheme || 'forest', 'forest')}>سبز چویل</option><option value="ocean" ${selected(preferences.appearanceTheme, 'ocean')}>آبی</option><option value="plum" ${selected(preferences.appearanceTheme, 'plum')}>ارغوانی</option></select></label>
+            <label>روش پرداخت پیش‌فرض<select class="input" name="defaultPaymentMethod"><option value="zarinpal" ${selected(preferences.defaultPaymentMethod || 'zarinpal', 'zarinpal')}>پرداخت مستقیم</option><option value="wallet" ${selected(preferences.defaultPaymentMethod, 'wallet')}>کیف پول</option><option value="mixed" ${selected(preferences.defaultPaymentMethod, 'mixed')}>پرداخت ترکیبی</option></select></label>
+            <label>ایمیل اطلاعیه<input class="input" name="newsletterEmail" type="email" dir="ltr" value="${escapeHtml(newsletter.email || profile.email || '')}"></label>
+            <label>موبایل اطلاعیه<input class="input" name="newsletterMobile" inputmode="tel" dir="ltr" value="${escapeHtml(newsletter.mobile || profile.mobile || '')}">${contactVerificationHint('newsletterMobile', 'موبایل اطلاعیه', verification.newsletterMobile)}</label>
+          </div>
+          <div class="settings-toggle-strip">
+            <label class="check-row"><input type="checkbox" name="newsletterEnabled" ${newsletter.enabled !== false ? 'checked' : ''}><span>دریافت اطلاعیه‌ها و خبرنامه فعال باشد</span></label>
+          </div>
+          ${blockedContacts}
+          <div class="push-device-row" data-push-device>
+            <div><b>اعلان مرورگر روی این دستگاه</b><p class="muted" data-push-status>در حال بررسی…</p></div>
+            <button class="btn ghost" type="button" data-push-toggle hidden></button>
+          </div>
+        </section>
+
+        <section class="settings-block settings-compact-card settings-compact-card--wide">
+          <div class="settings-block-head">${icon('<path d="M12 21s-6.5-5.3-6.5-10.5a6.5 6.5 0 1 1 13 0C18.5 15.7 12 21 12 21Z"/><circle cx="12" cy="10.5" r="2.2"/>')}<div><h3>نشانی پیش‌فرض خرید</h3><p class="muted">در مرحله تسویه‌حساب به‌صورت خودکار پر می‌شود</p></div></div>
+          <div class="settings-grid settings-grid--3" data-iran-location-group>
+            <label>نام گیرنده<input class="input" name="checkoutReceiverName" value="${escapeHtml(checkout.receiverName || profile.fullName || '')}" autocomplete="name"></label>
+            <label>موبایل گیرنده<input class="input" name="checkoutMobile" inputmode="tel" dir="ltr" value="${escapeHtml(checkout.mobile || profile.mobile || '')}" autocomplete="tel">${contactVerificationHint('checkoutMobile', 'موبایل گیرنده', verification.checkoutMobile)}</label>
+            <div class="settings-location-field"><span class="settings-field-cap">استان</span><div data-iran-province-slot data-field-name="checkoutProvince" data-initial-value="${escapeHtml(checkout.province || '')}"></div></div>
+            <div class="settings-location-field"><span class="settings-field-cap">شهر</span><div data-iran-city-slot data-field-name="checkoutCity" data-initial-value="${escapeHtml(checkout.city || '')}"></div></div>
+            <label>کد پستی<input class="input" name="checkoutPostalCode" inputmode="numeric" dir="ltr" value="${escapeHtml(checkout.postalCode || '')}" autocomplete="postal-code"></label>
+            <label class="settings-field-full">نشانی کامل<textarea class="input" name="checkoutLine" rows="2" maxlength="500" autocomplete="street-address">${escapeHtml(checkout.line || '')}</textarea></label>
+          </div>
+        </section>
+      </div>
+      <div class="settings-save-row settings-save-row--compact">
+        <span class="muted">تغییرات اطلاعات و نشانی با یک کلیک ذخیره می‌شوند</span>
+        <button class="btn" type="submit">ذخیره تنظیمات حساب</button>
+      </div>
     </form>
-    ${panelInstallButtonMarkup()}
-    <form id="accountPasswordForm" class="settings-form list account-password-form">
-      <section class="settings-block password-settings-block">
-        <div class="settings-block-head"><div><h3>تغییر رمز عبور</h3><p class="muted">برای تغییر رمز، ابتدا رمز فعلی حساب را وارد کنید.</p></div></div>
-        <div class="settings-grid">
-          <label>رمز عبور فعلی<input class="input" name="currentPassword" type="password" maxlength="128" autocomplete="current-password" required></label>
-          <label>رمز عبور جدید<input class="input" name="newPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" required></label>
-          <label>تکرار رمز عبور جدید<input class="input" name="passwordConfirm" type="password" minlength="8" maxlength="128" autocomplete="new-password" required></label>
-        </div>
-      </section>
-      <div class="settings-save-row"><button class="btn" type="submit">تغییر رمز عبور</button></div>
-    </form>
+    <div class="settings-footer-split">
+      <form id="accountPasswordForm" class="settings-form account-password-form">
+        <section class="settings-block settings-compact-card password-settings-block">
+          <div class="settings-block-head">${icon('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4"/>')}<div><h3>تغییر رمز عبور</h3><p class="muted">حداقل ۸ کاراکتر؛ نیاز به رمز فعلی دارد</p></div></div>
+          <div class="settings-grid settings-grid--3">
+            <label>رمز عبور فعلی<input class="input" name="currentPassword" type="password" maxlength="128" autocomplete="current-password" required></label>
+            <label>رمز عبور جدید<input class="input" name="newPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" required></label>
+            <label>تکرار رمز جدید<input class="input" name="passwordConfirm" type="password" minlength="8" maxlength="128" autocomplete="new-password" required></label>
+          </div>
+          <div class="settings-inline-action"><button class="btn secondary" type="submit">به‌روزرسانی رمز عبور</button></div>
+        </section>
+      </form>
+      ${panelInstallButtonMarkup()}
+    </div>
   </section>`;
 }
 
@@ -2533,10 +3093,23 @@ async function bindPushDeviceRow(row) {
 function bindAccountSettingsForm(form) {
   if (!form || form.dataset.bound) return;
   form.dataset.bound = 'true';
+  window.ChavilIranLocations?.mountAll(form);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const submit = form.querySelector('button[type="submit"]');
     const values = Object.fromEntries(new FormData(form));
+    if ((values.checkoutProvince || values.checkoutCity) && window.ChavilIranLocations) {
+      const loc = window.ChavilIranLocations.validateProvinceCity(values.checkoutProvince || '', values.checkoutCity || '', { required: true });
+      if (!loc.valid) {
+        toast(loc.error);
+        const badName = loc.field === 'province' ? 'checkoutProvince' : 'checkoutCity';
+        const badInput = form.querySelector(`[name="${badName}"]`);
+        focusCheckoutField(badInput);
+        return;
+      }
+      values.checkoutProvince = loc.province;
+      values.checkoutCity = loc.city;
+    }
     const payload = {
       fullName: values.fullName,
       email: values.email,
@@ -2866,13 +3439,15 @@ async function renderManagerResource(key, search = '') {
     workspace.innerHTML = `<div class="card">${escapeHtml(rows.error)}</div>`;
     return;
   }
+  const hasLiveSpecial = key === 'products' && Array.isArray(rows) && typeof specialDiscountMinutesLeft === 'function'
+    && rows.some((item) => specialDiscountMinutesLeft(item) > 0);
   workspace.innerHTML = `
     <div class="card manager-toolbar">
       <div class="section-title">
         <h3>${resource.title}</h3>
         ${resource.createDisabled ? '' : `<button class="btn" type="button" data-manager-create="${key}">افزودن</button>`}
-        ${key === 'products' && typeof specialDiscountToolbox === 'function' ? specialDiscountToolbox() : ''}
       </div>
+      ${key === 'products' && typeof specialDiscountToolbox === 'function' ? specialDiscountToolbox(hasLiveSpecial) : ''}
       <form class="row" data-manager-search="${key}">
         <input class="input" name="search" placeholder="جست‌وجو در ${resource.title}">
         <button class="btn ghost">جست‌وجو</button>
